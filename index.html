@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="green">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASCII_SYNTH // Terminal Image-to-Video Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23050806'/%3E%3Ctext x='4' y='23' font-family='monospace' font-weight='bold' font-size='18' fill='%2333ff66'%3E%3E_%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="scanlines-on">
+  <div class="crt-overlay" aria-hidden="true"></div>
+  <div class="crt-vignette" aria-hidden="true"></div>
+
+  <div class="terminal-shell">
+    <!-- Top Window Chrome -->
+    <header class="terminal-header">
+      <div class="header-left">
+        <div class="window-dots" aria-hidden="true">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-yellow"></span>
+          <span class="dot dot-green"></span>
+        </div>
+        <div class="terminal-title">
+          <span class="prompt-prefix">root@ascii-synth</span>:<span class="prompt-path">~/video-engine</span>$
+          <span class="cursor-blink">█</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <div class="theme-switcher" role="group" aria-label="Terminal color theme">
+          <button class="theme-btn active" data-theme="green" title="Phosphor Green (Key 1)">GRN</button>
+          <button class="theme-btn" data-theme="amber" title="Vintage Amber (Key 2)">AMB</button>
+          <button class="theme-btn" data-theme="cyan" title="Cyber Cyan (Key 3)">CYN</button>
+          <button class="theme-btn" data-theme="mono" title="Monochrome Studio (Key 4)">MONO</button>
+        </div>
+        <button id="toggleScanlines" class="chip-btn active" title="Toggle CRT scanlines overlay">CRT:ON</button>
+        <div class="telemetry-badge" id="fpsBadge">60 FPS</div>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Studio Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar: Input Source & Terminal Log -->
+      <aside class="control-deck left-deck">
+        <!-- Upload Section -->
+        <section class="panel">
+          <div class="panel-header">
+            <span>01 // INPUT_SOURCE</span>
+            <span class="panel-tag" id="sourceStatus">IDLE</span>
+          </div>
+
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload image file">
+            <input type="file" id="fileInput" accept="image/*" hidden />
+            <div class="drop-icon">[ ↑ ]</div>
+            <div class="drop-title">DROP IMAGE HERE</div>
+            <div class="drop-sub">or click to browse · JPG, PNG, WEBP</div>
+          </div>
+
+          <div class="sample-row">
+            <span class="sample-label">SAMPLES:</span>
+            <button class="mini-btn" data-sample="portrait.jpg">portrait.jpg</button>
+            <button class="mini-btn" data-sample="eyes_closeup.jpg">eyes_closeup.jpg</button>
+          </div>
+        </section>
+
+        <!-- Terminal Console Output -->
+        <section class="panel log-panel">
+          <div class="panel-header">
+            <span>02 // STDOUT_LOG</span>
+            <button id="clearLogBtn" class="text-btn">[CLR]</button>
+          </div>
+          <div id="terminalLog" class="terminal-log" aria-live="polite"></div>
+        </section>
+      </aside>
+
+      <!-- Center Main Viewport: CRT Video Monitor -->
+      <section class="viewport-section">
+        <div class="monitor-bezel">
+          <div class="monitor-topbar">
+            <div class="monitor-meta">
+              <span id="gridMeta">GRID: --- × ---</span>
+              <span class="sep">|</span>
+              <span id="resMeta">RES: ---</span>
+              <span class="sep">|</span>
+              <span id="durationMeta">CLIP: 8.0s</span>
+              <span class="sep">|</span>
+              <span id="stateMeta">STATE: STANDBY</span>
+            </div>
+            <div class="rec-indicator" id="recIndicator">
+              <span class="rec-dot"></span>
+              <span>REC</span>
+            </div>
+          </div>
+
+          <div class="canvas-stage" id="canvasStage">
+            <canvas id="asciiCanvas"></canvas>
+
+            <!-- Recording Progress HUD -->
+            <div id="exportOverlay" class="export-overlay hidden">
+              <div class="export-box">
+                <div class="export-title">RENDERING HD VIDEO STREAM...</div>
+                <div class="export-bar-ascii" id="exportBarAscii">[░░░░░░░░░░░░░░░░░░░░] 0%</div>
+                <div class="export-sub" id="exportSub">Capturing frames at 60 FPS · Do not switch tabs</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Action Toolbar -->
+        <div class="action-bar">
+          <div class="action-group">
+            <button id="replayBtn" class="term-btn" disabled title="Replay intro animation (Key R)">
+              <span>↻ REPLAY</span>
+            </button>
+            <button id="playPauseBtn" class="term-btn" disabled title="Pause or Resume (Key Space)">
+              <span>⏸ PAUSE</span>
+            </button>
+          </div>
+
+          <div class="action-group">
+            <button id="snapshotBtn" class="term-btn" disabled title="Download HD PNG frame (Key S)">
+              <span>⎙ SNAPSHOT PNG</span>
+            </button>
+            <button id="exportVideoBtn" class="term-btn primary" disabled title="Render and download 60 FPS HD video">
+              <span>▶ RENDER &amp; DOWNLOAD VIDEO</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Interactive Terminal CLI Bar -->
+        <form id="cliForm" class="cli-bar" autocomplete="off">
+          <span class="cli-prompt">root@ascii-synth:~$</span>
+          <input
+            type="text"
+            id="cliInput"
+            class="cli-input"
+            placeholder="type 'help', 'theme cyan', 'fx vortex', 'charset detailed', 'export'  (press / to focus)"
+            spellcheck="false"
+          />
+          <div class="cli-hints">
+            <kbd>SPACE</kbd> Pause
+            <kbd>B</kbd> Blink
+            <kbd>R</kbd> Replay
+            <kbd>S</kbd> PNG
+            <kbd>1-4</kbd> Theme
+          </div>
+        </form>
+      </section>
+
+      <!-- Right Sidebar: Synth Parameters & Eye Blink FX -->
+      <aside class="control-deck right-deck">
+        <!-- Engine Parameters -->
+        <section class="panel">
+          <div class="panel-header">
+            <span>03 // SYNTH_PARAMETERS</span>
+            <button id="resetParamsBtn" class="text-btn" title="Reset parameters to default">[RESET]</button>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="fxModeSelect">ANIMATION_FX</label>
+            </div>
+            <select id="fxModeSelect" class="term-select">
+              <option value="swirl">SWIRL_ASSEMBLE (Scatter-to-Grid)</option>
+              <option value="vortex">VORTEX_SPIRAL (Cyber Portal)</option>
+              <option value="matrix">MATRIX_CASCADE (Falling Code)</option>
+              <option value="glitch">GLITCH_DECODE (Scanline Sync)</option>
+              <option value="wave">RADIAL_WAVE (Center Ripple)</option>
+            </select>
+          </div>
+
+          <div class="control-row-2">
+            <div class="control-group">
+              <div class="control-label">
+                <label for="charsetSelect">CHARSET</label>
+              </div>
+              <select id="charsetSelect" class="term-select">
+                <option value="detailed">DETAILED (70-char)</option>
+                <option value="standard" selected>STANDARD (16-char)</option>
+                <option value="blocks">BLOCKS (░▒▓█)</option>
+                <option value="binary">BINARY (01)</option>
+              </select>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <label for="colorModeSelect">COLOR</label>
+              </div>
+              <select id="colorModeSelect" class="term-select">
+                <option value="theme">PHOSPHOR</option>
+                <option value="rgb">SOURCE_RGB</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="colsRange">GRID_COLS</label>
+              <span class="val-readout" id="colsVal">150</span>
+            </div>
+            <input type="range" id="colsRange" min="70" max="200" step="10" value="150" />
+          </div>
+
+          <div class="control-row-2">
+            <div class="control-group">
+              <div class="control-label">
+                <label for="introRange">INTRO</label>
+                <span class="val-readout" id="introVal">5.0s</span>
+              </div>
+              <input type="range" id="introRange" min="1.0" max="10.0" step="0.5" value="5.0" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <label for="holdRange">HOLD</label>
+                <span class="val-readout" id="holdVal">3.0s</span>
+              </div>
+              <input type="range" id="holdRange" min="1.0" max="6.0" step="0.5" value="3.0" />
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="contrastRange">DETAIL &amp; CONTRAST</label>
+              <span class="val-readout" id="contrastVal">1.15x</span>
+            </div>
+            <input type="range" id="contrastRange" min="0.6" max="2.0" step="0.05" value="1.15" />
+          </div>
+
+          <div class="toggle-row">
+            <label class="term-check">
+              <input type="checkbox" id="bakeCrtCheck" checked />
+              <span>PHOSPHOR BLOOM &amp; CRT SCANLINES</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Eye Blink FX Panel -->
+        <section class="panel">
+          <div class="panel-header">
+            <span>04 // EYE_BLINK_FX</span>
+            <span class="panel-tag ready" id="blinkPatternTag">AUTO · 20–45s</span>
+          </div>
+
+          <div class="toggle-row">
+            <label class="term-check">
+              <input type="checkbox" id="eyeBlinkCheck" checked />
+              <span>EYE BLINK ANIMATION</span>
+            </label>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="blinkSpeedRange">BLINK_SPEED</label>
+              <span class="val-readout" id="blinkSpeedVal">1.00x</span>
+            </div>
+            <input type="range" id="blinkSpeedRange" min="0.25" max="3.0" step="0.25" value="1.0" />
+          </div>
+
+          <div class="blink-panel-footer">
+            <span class="blink-hint">Randomizes pattern every 20–45s</span>
+            <button type="button" id="blinkNowBtn" class="mini-btn" disabled title="Trigger blink now (Key B)">BLINK NOW</button>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -15,7 +15,7 @@ CELL_H = 8                       # Height of each character cell in pixels
 FONT_SIZE = 9                    # Crisp monospace font size
 MAX_WIN_W = 1360                 # Maximum window width in pixels
 MAX_WIN_H = 860                  # Maximum window height in pixels
-INTRO_DURATION = 2.5             # Seconds for the scatter-to-grid intro animation
+INTRO_DURATION = 5.0             # Seconds for the scatter-to-grid intro animation
 BG_COLOR = (0, 0, 0)             # Background color (black)
 
 # Perceptually ordered density ramp from darkest (space) to brightest (@)
