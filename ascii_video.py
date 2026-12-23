@@ -28,10 +28,6 @@ SHARPEN_AMOUNT = 0.35            # Subtle unsharp mask for crisp eyes/edges
 ENABLE_BLINK = True
 BLINK_STEPS = 12                 # Number of precomputed closure levels (0=open .. 1=closed)
 BLINK_PRESETS = {
-    "portrait.jpg": [
-        (299 / 639, 180 / 639, 26 / 639, 14 / 639),
-        (372 / 639, 177 / 639, 26 / 639, 14 / 639),
-    ],
     "portrait2.jpg": [
         (478 / 900, 345 / 1219, 52 / 900, 29 / 1219),
         (618 / 900, 364 / 1219, 50 / 900, 29 / 1219),
@@ -300,12 +296,12 @@ def main():
     num_frames = len(ascii_frames)
     cached_blits = [build_blit_list(f, glyph_surfaces) for f in ascii_frames] if is_image else None
 
-    # Natural blink state machine (used when is_image and ENABLE_BLINK)
-    blink_timer = 1.0
+    # Natural blink state machine (calibrated to reference video: ~1.20s slow cinematic blink)
+    blink_timer = 1.8
     blink_phase = -1.0
-    BLINK_CLOSE_T = 0.09
-    BLINK_HOLD_T = 0.04
-    BLINK_OPEN_T = 0.15
+    BLINK_CLOSE_T = 0.40
+    BLINK_HOLD_T = 0.20
+    BLINK_OPEN_T = 0.60
     BLINK_TOTAL_T = BLINK_CLOSE_T + BLINK_HOLD_T + BLINK_OPEN_T
 
     intro_elapsed = 0.0
@@ -382,7 +378,7 @@ def main():
                         blink_phase += dt
                         if blink_phase >= BLINK_TOTAL_T:
                             blink_phase = -1.0
-                            blink_timer = 0.18 if random.random() < 0.2 else random.uniform(2.2, 4.2)
+                            blink_timer = 0.60 if random.random() < 0.15 else random.uniform(4.0, 6.2)
 
                 if blink_phase >= 0.0:
                     if blink_phase < BLINK_CLOSE_T:

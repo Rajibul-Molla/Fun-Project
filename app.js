@@ -22,83 +22,78 @@
 
   const THEME_PALETTES = {
     green: { r: 51, g: 255, b: 102, bg: "#030704", glow: "rgba(51, 255, 102, 0.55)" },
-    amber: { r: 255, g: 176, b: 0,  bg: "#080501", glow: "rgba(255, 176, 0, 0.55)" },
-    cyan:  { r: 0, g: 229, b: 255,  bg: "#02070a", glow: "rgba(0, 229, 255, 0.55)" },
     mono:  { r: 245, g: 245, b: 245, bg: "#000000", glow: "rgba(255, 255, 255, 0.40)" },
   };
 
   // Eye-blink presets keyed by lowercase filename (normalized cx, cy, rx, ry)
+  // Calibrated to reference video: ~0.40s close, ~0.20s hold, ~0.60s open (~1.20s total blink)
   const BLINK_STEPS = 12;
-  const BLINK_BASE_SPEED = 0.5; // Base blink speed multiplier (50% slower/calmer baseline)
-  const BLINK_REGIME_MIN = 20.0; // Minimum seconds before rotating blink pattern
-  const BLINK_REGIME_MAX = 45.0; // Maximum seconds before rotating blink pattern
+  const BLINK_BASE_SPEED = 1.0; // Direct real-time seconds at 1.00x (calibrated to reference video)
+  const BLINK_REGIME_MIN = 5.0; // Minimum seconds before rotating blink pattern
+  const BLINK_REGIME_MAX = 10.0; // Maximum seconds before rotating blink pattern
   const BLINK_PROFILES = [
     {
-      name: "NATURAL",
-      closeRange: [0.07, 0.11],
-      holdRange: [0.02, 0.06],
-      openRange: [0.12, 0.18],
-      intervalRange: [2.0, 4.4],
-      closureRange: [0.9, 1.0],
-      burstChance: 0.22,
-      maxBurst: 2,
-    },
-    {
-      name: "SLOW_SLEEPY",
-      closeRange: [0.16, 0.26],
-      holdRange: [0.10, 0.28],
-      openRange: [0.22, 0.36],
-      intervalRange: [2.8, 5.2],
+      name: "CINEMATIC",
+      closeRange: [0.36, 0.44],
+      holdRange: [0.18, 0.24],
+      openRange: [0.54, 0.66],
+      intervalRange: [4.0, 6.2],
       closureRange: [0.95, 1.0],
       burstChance: 0.12,
       maxBurst: 2,
     },
     {
-      name: "RAPID_FLUTTER",
-      closeRange: [0.045, 0.075],
-      holdRange: [0.01, 0.03],
-      openRange: [0.07, 0.11],
-      intervalRange: [0.9, 2.5],
-      closureRange: [0.8, 1.0],
-      burstChance: 0.45,
-      maxBurst: 3,
-    },
-    {
-      name: "DOUBLE_TAP",
-      closeRange: [0.07, 0.12],
-      holdRange: [0.03, 0.08],
-      openRange: [0.10, 0.16],
-      intervalRange: [1.8, 3.8],
-      closureRange: [0.9, 1.0],
-      burstChance: 0.65,
+      name: "DREAMY",
+      closeRange: [0.48, 0.60],
+      holdRange: [0.26, 0.38],
+      openRange: [0.68, 0.85],
+      intervalRange: [5.0, 7.5],
+      closureRange: [0.95, 1.0],
+      burstChance: 0.08,
       maxBurst: 2,
     },
     {
-      name: "SOFT_MICRO",
-      closeRange: [0.06, 0.11],
-      holdRange: [0.01, 0.04],
-      openRange: [0.10, 0.16],
-      intervalRange: [1.2, 3.2],
-      closureRange: [0.55, 0.88],
-      burstChance: 0.30,
+      name: "CALM",
+      closeRange: [0.30, 0.38],
+      holdRange: [0.14, 0.20],
+      openRange: [0.45, 0.56],
+      intervalRange: [3.5, 5.8],
+      closureRange: [0.90, 1.0],
+      burstChance: 0.16,
       maxBurst: 2,
     },
     {
-      name: "ERRATIC_RHYTHM",
-      closeRange: [0.05, 0.19],
-      holdRange: [0.01, 0.16],
-      openRange: [0.08, 0.26],
-      intervalRange: [0.7, 3.8],
-      closureRange: [0.7, 1.0],
-      burstChance: 0.38,
-      maxBurst: 3,
+      name: "SOFT",
+      closeRange: [0.34, 0.44],
+      holdRange: [0.15, 0.22],
+      openRange: [0.50, 0.64],
+      intervalRange: [3.8, 6.0],
+      closureRange: [0.72, 0.92],
+      burstChance: 0.15,
+      maxBurst: 2,
+    },
+    {
+      name: "DOUBLE",
+      closeRange: [0.32, 0.40],
+      holdRange: [0.14, 0.20],
+      openRange: [0.46, 0.56],
+      intervalRange: [4.2, 6.5],
+      closureRange: [0.92, 1.0],
+      burstChance: 0.35,
+      maxBurst: 2,
+    },
+    {
+      name: "DEEP",
+      closeRange: [0.42, 0.52],
+      holdRange: [0.24, 0.34],
+      openRange: [0.60, 0.74],
+      intervalRange: [5.5, 8.0],
+      closureRange: [0.95, 1.0],
+      burstChance: 0.08,
+      maxBurst: 2,
     },
   ];
   const BLINK_PRESETS = {
-    "portrait.jpg": [
-      [299 / 639, 180 / 639, 26 / 639, 14 / 639],
-      [372 / 639, 177 / 639, 26 / 639, 14 / 639],
-    ],
     "portrait2.jpg": [
       [478 / 900, 345 / 1219, 52 / 900, 29 / 1219],
       [618 / 900, 364 / 1219, 50 / 900, 29 / 1219],
@@ -112,6 +107,9 @@
   // --- DOM Elements ---
   const canvas = document.getElementById("asciiCanvas");
   const ctx = canvas.getContext("2d", { alpha: false });
+  const canvasStage = document.getElementById("canvasStage");
+  const magnifierLens = document.getElementById("magnifierLens");
+  const magCtx = magnifierLens.getContext("2d");
   const dropZone = document.getElementById("dropZone");
   const fileInput = document.getElementById("fileInput");
   const terminalLog = document.getElementById("terminalLog");
@@ -159,19 +157,27 @@
 
   // --- Engine State ---
   const state = {
-    theme: "green",
+    theme: "mono",
     fxMode: "swirl",
     charset: "standard",
     colorMode: "theme",
     targetCols: 150,
     introDuration: 5.0,
-    holdDuration: 3.0,
+    holdDuration: 15.0,
     contrast: 1.15,
     bakeCrt: true,
     enableBlink: true,
     blinkSpeed: 1.0,
 
     loadedImage: null,
+    loadedVideo: null,
+    mediaType: null,
+    videoObjectUrl: null,
+    videoOffCanvas: null,
+    videoOffCtx: null,
+    videoLo: 0,
+    videoHi: 255,
+    videoPlaying: false,
     imageName: "ascii_video",
     cols: 0,
     rows: 0,
@@ -184,11 +190,13 @@
     blinkTimer: 1.0,
     blinkIdxPerEye: [0, 0],
     blinkRegimeElapsed: 0,
-    blinkRegimeDuration: 30.0,
+    blinkRegimeDuration: 8,
+    blinkLastDisplayedSec: -1,
     blinkProfileIdx: -1,
     blinkProfile: BLINK_PROFILES[0],
     activeBlink: null,
     blinkBurstRemaining: 0,
+    blinkNextIsBurst: false,
 
     elapsed: 0,
     paused: false,
@@ -200,6 +208,12 @@
 
     cliHistory: [],
     cliHistIdx: -1,
+
+    magVisible: false,
+    magU: 0.5,
+    magV: 0.5,
+    magScaleX: 1,
+    magScaleY: 1,
   };
 
   // --- Logging ---
@@ -260,9 +274,56 @@
     state.glyphAtlas = atlas;
   }
 
-  // --- Randomized Eye-Blink Scheduler (rotates pattern every 30s) ---
+  // --- Randomized Eye-Blink Scheduler (rotates pattern every 20–45s) ---
   function randRange(min, max) {
     return min + Math.random() * (max - min);
+  }
+
+  function hasMedia() {
+    return Boolean(state.loadedImage || state.loadedVideo);
+  }
+
+  function getClipDuration() {
+    if (state.mediaType === "video" && state.loadedVideo && isFinite(state.loadedVideo.duration) && state.loadedVideo.duration > 0) {
+      return state.introDuration + Math.min(60, state.loadedVideo.duration);
+    }
+    return state.introDuration + state.holdDuration;
+  }
+
+  function updateBlinkPatternTag(force = false) {
+    if (!blinkPatternTag) return;
+    if (!hasMedia()) {
+      blinkPatternTag.textContent = "AUTO · 5–10s";
+      state.blinkLastDisplayedSec = -1;
+      return;
+    }
+    if (state.mediaType === "video") {
+      blinkPatternTag.textContent = "VIDEO";
+      state.blinkLastDisplayedSec = -1;
+      return;
+    }
+    if (!state.hasBlinkFrames) {
+      blinkPatternTag.textContent = "NO PRESET";
+      state.blinkLastDisplayedSec = -1;
+      return;
+    }
+    if (!state.enableBlink) {
+      blinkPatternTag.textContent = "OFF";
+      state.blinkLastDisplayedSec = -1;
+      return;
+    }
+    if (state.elapsed < state.introDuration) {
+      if (force || state.blinkLastDisplayedSec !== -2) {
+        blinkPatternTag.textContent = `${state.blinkProfile.name} · ${state.blinkRegimeDuration}s`;
+        state.blinkLastDisplayedSec = -2;
+      }
+      return;
+    }
+    const rem = Math.max(0, Math.ceil(state.blinkRegimeDuration - state.blinkRegimeElapsed));
+    if (force || rem !== state.blinkLastDisplayedSec) {
+      blinkPatternTag.textContent = `${state.blinkProfile.name} · ${rem}s`;
+      state.blinkLastDisplayedSec = rem;
+    }
   }
 
   function pickNextBlinkProfile(silent = false) {
@@ -273,13 +334,10 @@
     state.blinkProfileIdx = nextIdx;
     state.blinkProfile = BLINK_PROFILES[nextIdx];
     state.blinkRegimeElapsed = 0;
-    state.blinkRegimeDuration = randRange(BLINK_REGIME_MIN, BLINK_REGIME_MAX);
-    const durSec = Math.round(state.blinkRegimeDuration);
-    if (blinkPatternTag) {
-      blinkPatternTag.textContent = `${state.blinkProfile.name} · ${durSec}s`;
-    }
+    state.blinkRegimeDuration = Math.floor(randRange(BLINK_REGIME_MIN, BLINK_REGIME_MAX + 1));
+    updateBlinkPatternTag(true);
     if (!silent && state.hasBlinkFrames && state.enableBlink) {
-      log(`BLINK_PATTERN [${durSec}s] -> ${state.blinkProfile.name}`, "info");
+      log(`BLINK_PATTERN -> ${state.blinkProfile.name} (${state.blinkRegimeDuration}s)`, "info");
     }
   }
 
@@ -309,14 +367,17 @@
           ? 1 + Math.floor(Math.random() * Math.max(1, prof.maxBurst - 1))
           : 0;
     }
+    state.blinkNextIsBurst = false;
   }
 
   function resetBlinkState(initialDelay = 0.9, silent = true) {
     pickNextBlinkProfile(silent);
     state.activeBlink = null;
     state.blinkBurstRemaining = 0;
+    state.blinkNextIsBurst = false;
     state.blinkIdxPerEye = [0, 0];
     state.blinkTimer = initialDelay;
+    updateBlinkPatternTag(true);
   }
 
   function evalBlinkCurve(localT, b) {
@@ -672,7 +733,6 @@
 
     state.particles = particles;
     state.hasBlinkFrames = blinkGrids.length > 1;
-    resetBlinkState(randRange(0.7, 1.4), true);
     randomizeParticles();
     state.elapsed = 0;
     state.paused = false;
@@ -683,6 +743,191 @@
       `DECODED ${img.naturalWidth}x${img.naturalHeight} -> ${cols}x${rows} (${particles.length.toLocaleString()} glyphs @ ${state.winW}x${state.winH}${state.hasBlinkFrames ? " + EYE_BLINK" : ""})`,
       "ok"
     );
+    resetBlinkState(randRange(0.7, 1.4), false);
+  }
+
+  // --- Video Processing Pipeline (Intro on Frame 0 + Live 60 FPS ASCII Video Playback) ---
+  function processVideoToAscii(video) {
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 360;
+    const aspect = vh / vw;
+    let cols = state.targetCols;
+    let rows = Math.max(12, Math.round(aspect * cols * (CELL_W / CELL_H)));
+
+    const scale = Math.min(
+      1.0,
+      MAX_CANVAS_W / (cols * CELL_W),
+      MAX_CANVAS_H / (rows * CELL_H)
+    );
+    if (scale < 1.0) {
+      cols = Math.max(20, Math.floor(cols * scale));
+      rows = Math.max(12, Math.floor(rows * scale));
+    }
+
+    state.cols = cols;
+    state.rows = rows;
+    state.winW = (cols * CELL_W) & ~1;
+    state.winH = (rows * CELL_H) & ~1;
+
+    canvas.width = state.winW;
+    canvas.height = state.winH;
+
+    const off = document.createElement("canvas");
+    off.width = cols;
+    off.height = rows;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = "high";
+    octx.drawImage(video, 0, 0, cols, rows);
+
+    state.videoOffCanvas = off;
+    state.videoOffCtx = octx;
+
+    const total = cols * rows;
+    const baseGrid = enhanceAndSharpenGrid(octx.getImageData(0, 0, cols, rows).data, cols, rows);
+    const sharp = baseGrid.sharp;
+    const rgb = baseGrid.rgb;
+
+    const sorted = Float32Array.from(sharp).sort();
+    const lo = sorted[Math.floor(total * 0.02)];
+    let hi = sorted[Math.floor(total * 0.98)];
+    if (hi - lo < 1e-4) hi = lo + 1.0;
+    state.videoLo = lo;
+    state.videoHi = hi;
+
+    const particles = [];
+    const maxLevel = NUM_LEVELS - 1;
+    const chars = CHARSETS[state.charset] || CHARSETS.standard;
+    const numChars = chars.length - 1;
+    const centerX = state.winW / 2;
+    const centerY = state.winH / 2;
+    const maxDist = Math.hypot(centerX, centerY) || 1;
+
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const idx = y * cols + x;
+        let norm = (sharp[idx] - lo) / (hi - lo);
+        norm = Math.max(0, Math.min(1, norm));
+        norm = Math.pow(norm, 0.88);
+        norm = Math.max(0, Math.min(1, (norm - 0.5) * state.contrast + 0.5));
+        const level = Math.round(norm * maxLevel);
+        if (level <= 0) continue;
+
+        const charIdx = Math.round((level / maxLevel) * numChars);
+        const ch = chars[charIdx] || " ";
+        if (ch === " ") continue;
+
+        const tx = x * CELL_W;
+        const ty = y * CELL_H;
+        const dx = tx - centerX;
+        const dy = ty - centerY;
+
+        particles.push({
+          tx,
+          ty,
+          col: x,
+          row: y,
+          level,
+          ch,
+          rgbStr: `rgb(${rgb[idx * 3]},${rgb[idx * 3 + 1]},${rgb[idx * 3 + 2]})`,
+          blinkLevels: null,
+          blinkChars: null,
+          blinkRgb: null,
+          eyeIdx: 0,
+          distNorm: Math.hypot(dx, dy) / maxDist,
+          angleFromCenter: Math.atan2(dy, dx),
+          sx: 0,
+          sy: 0,
+          swirlCos: 0,
+          swirlSin: 0,
+          delay: 0,
+          matrixDelay: 0,
+          rowFrac: y / Math.max(1, rows),
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+
+    state.particles = particles;
+    state.hasBlinkFrames = false;
+    state.videoPlaying = false;
+    video.pause();
+    try { video.currentTime = 0; } catch (_) {}
+
+    randomizeParticles();
+    state.elapsed = 0;
+    state.paused = false;
+
+    updateMetaUI();
+    enableActions(true);
+    updateBlinkPatternTag(true);
+    const durStr = isFinite(video.duration) ? `${video.duration.toFixed(1)}s` : "live";
+    log(
+      `DECODED VIDEO ${vw}x${vh} (${durStr}) -> ${cols}x${rows} @ ${state.winW}x${state.winH}`,
+      "ok"
+    );
+  }
+
+  function renderLiveVideoFrame(elapsed) {
+    const pal = THEME_PALETTES[state.theme];
+    const { winW, winH, cols, rows, glyphAtlas, colorMode, loadedVideo, videoOffCtx } = state;
+    if (!loadedVideo || !videoOffCtx || loadedVideo.readyState < 2) return;
+
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, winW, winH);
+
+    videoOffCtx.drawImage(loadedVideo, 0, 0, cols, rows);
+    const imgData = videoOffCtx.getImageData(0, 0, cols, rows).data;
+    const { sharp, rgb } = enhanceAndSharpenGrid(imgData, cols, rows);
+
+    const lo = state.videoLo;
+    const hi = state.videoHi;
+    const invRange = 1.0 / Math.max(1e-4, hi - lo);
+    const maxLevel = NUM_LEVELS - 1;
+    const chars = CHARSETS[state.charset] || CHARSETS.standard;
+    const numChars = chars.length - 1;
+    const useRgb = colorMode === "rgb";
+    const contrast = state.contrast;
+
+    if (useRgb) {
+      ctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+      ctx.textBaseline = "top";
+    }
+
+    for (let y = 0; y < rows; y++) {
+      const ty = y * CELL_H;
+      const rowOff = y * cols;
+      for (let x = 0; x < cols; x++) {
+        const idx = rowOff + x;
+        let norm = (sharp[idx] - lo) * invRange;
+        if (norm <= 0) continue;
+        if (norm > 1) norm = 1;
+        norm = Math.pow(norm, 0.88);
+        norm = (norm - 0.5) * contrast + 0.5;
+        if (norm <= 0) continue;
+        if (norm > 1) norm = 1;
+
+        const level = Math.round(norm * maxLevel);
+        if (level <= 0) continue;
+
+        const tx = x * CELL_W;
+        if (useRgb) {
+          const ch = chars[Math.round((level / maxLevel) * numChars)];
+          if (!ch || ch === " ") continue;
+          ctx.fillStyle = `rgb(${rgb[idx * 3]},${rgb[idx * 3 + 1]},${rgb[idx * 3 + 2]})`;
+          ctx.fillText(ch, tx, ty);
+        } else {
+          const entry = glyphAtlas[level];
+          if (entry) {
+            ctx.drawImage(entry.canvas, tx - entry.pad, ty - entry.pad);
+          }
+        }
+      }
+    }
+
+    if (state.bakeCrt) {
+      drawCrtEffects(winW, winH, elapsed);
+    }
   }
 
   function computeBoxBlur(src, w, h, r) {
@@ -934,6 +1179,39 @@
     ctx.fillRect(0, 0, w, h);
   }
 
+  function renderMagnifier() {
+    const lensW = magnifierLens.clientWidth;
+    const lensH = magnifierLens.clientHeight;
+    if (!lensW || !lensH || !canvas.width || !canvas.height) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pxW = Math.round(lensW * dpr);
+    const pxH = Math.round(lensH * dpr);
+    if (magnifierLens.width !== pxW || magnifierLens.height !== pxH) {
+      magnifierLens.width = pxW;
+      magnifierLens.height = pxH;
+    }
+
+    const zoom = 2.6;
+    const srcW = (lensW * state.magScaleX) / zoom;
+    const srcH = (lensH * state.magScaleY) / zoom;
+    const srcX = state.magU * canvas.width - srcW * 0.5;
+    const srcY = state.magV * canvas.height - srcH * 0.5;
+
+    const pal = THEME_PALETTES[state.theme] || THEME_PALETTES.mono;
+    magCtx.fillStyle = pal.bg;
+    magCtx.fillRect(0, 0, pxW, pxH);
+    magCtx.imageSmoothingEnabled = true;
+    magCtx.imageSmoothingQuality = "high";
+    magCtx.drawImage(canvas, srcX, srcY, srcW, srcH, 0, 0, pxW, pxH);
+
+    // Subtle center reticle dot
+    magCtx.fillStyle = "rgba(51, 255, 102, 0.55)";
+    magCtx.beginPath();
+    magCtx.arc(pxW * 0.5, pxH * 0.5, 1.5 * dpr, 0, Math.PI * 2);
+    magCtx.fill();
+  }
+
   // --- Main Animation Loop ---
   function tick(now) {
     const dt = Math.min(0.1, (now - state.lastFrameTime) / 1000);
@@ -947,17 +1225,25 @@
       state.fpsLastCheck = now;
     }
 
-    if (!state.loadedImage) {
+    if (!hasMedia()) {
       state.idleTime += dt;
       renderIdleScreen(state.idleTime);
     } else {
       if (!state.paused) {
         state.elapsed += dt;
 
+        // Start HTML5 video playback automatically once intro finishes
+        if (state.mediaType === "video" && state.loadedVideo) {
+          if (state.elapsed >= state.introDuration && !state.videoPlaying) {
+            state.videoPlaying = true;
+            state.loadedVideo.play().catch(() => {});
+          }
+        }
+
         // Update randomized eye-blink state machine (rotates pattern every 20–45 seconds)
         if (state.elapsed >= state.introDuration && state.enableBlink && state.hasBlinkFrames) {
           state.blinkRegimeElapsed += dt;
-          if (state.blinkRegimeElapsed >= state.blinkRegimeDuration) {
+          if (state.blinkRegimeElapsed >= state.blinkRegimeDuration && !state.activeBlink) {
             pickNextBlinkProfile(false);
           }
 
@@ -965,7 +1251,7 @@
           if (!state.activeBlink) {
             state.blinkTimer -= blinkDt;
             if (state.blinkTimer <= 0.0) {
-              startRandomBlink(false);
+              startRandomBlink(state.blinkNextIsBurst);
             }
           } else {
             state.activeBlink.elapsed += blinkDt;
@@ -973,8 +1259,10 @@
               state.activeBlink = null;
               if (state.blinkBurstRemaining > 0) {
                 state.blinkBurstRemaining--;
-                state.blinkTimer = randRange(0.10, 0.24);
+                state.blinkNextIsBurst = true;
+                state.blinkTimer = randRange(0.45, 0.75);
               } else {
+                state.blinkNextIsBurst = false;
                 const prof = state.blinkProfile || BLINK_PROFILES[0];
                 state.blinkTimer = randRange(prof.intervalRange[0], prof.intervalRange[1]);
               }
@@ -992,15 +1280,30 @@
             state.blinkIdxPerEye[0] = 0;
             state.blinkIdxPerEye[1] = 0;
           }
+          updateBlinkPatternTag(false);
         } else {
           state.blinkIdxPerEye[0] = 0;
           state.blinkIdxPerEye[1] = 0;
+          updateBlinkPatternTag(false);
         }
       }
-      renderAsciiFrame(state.elapsed);
+      if (state.mediaType === "video" && state.elapsed >= state.introDuration) {
+        renderLiveVideoFrame(state.elapsed);
+      } else {
+        renderAsciiFrame(state.elapsed);
+      }
+
+      if (state.magVisible) {
+        renderMagnifier();
+      }
 
       if (!state.isRecording) {
-        const phase = state.elapsed < state.introDuration ? "ASSEMBLING" : "LOCKED";
+        const phase =
+          state.elapsed < state.introDuration
+            ? "ASSEMBLING"
+            : state.mediaType === "video"
+              ? "PLAYING"
+              : "LOCKED";
         stateMeta.textContent = state.paused ? "STATE: PAUSED" : `STATE: ${phase}`;
       }
     }
@@ -1034,7 +1337,7 @@
   }
 
   async function renderAndDownloadVideo() {
-    if (!state.loadedImage || state.isRecording) return;
+    if (!hasMedia() || state.isRecording) return;
 
     if (!canvas.captureStream || !window.MediaRecorder) {
       log("ERROR: Browser does not support MediaRecorder canvas export.", "err");
@@ -1042,13 +1345,19 @@
     }
 
     const { mime, ext } = pickSupportedMimeType();
-    const totalDuration = state.introDuration + state.holdDuration;
+    const totalDuration = getClipDuration();
     const exportFps = 60;
     const exportBitrate = 25_000_000;
 
     state.isRecording = true;
     state.paused = false;
-    resetBlinkState(0.75, true);
+    if (state.mediaType === "video" && state.loadedVideo) {
+      state.videoPlaying = false;
+      state.loadedVideo.pause();
+      try { state.loadedVideo.currentTime = 0; } catch (_) {}
+    } else {
+      resetBlinkState(0.75, true);
+    }
     randomizeParticles();
     state.elapsed = 0;
 
@@ -1124,7 +1433,7 @@
 
   // --- PNG Snapshot ---
   function saveSnapshotPng() {
-    if (!state.loadedImage) return;
+    if (!hasMedia()) return;
     const link = document.createElement("a");
     const safeName = state.imageName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
     link.download = `ascii_${safeName}_HD.png`;
@@ -1133,11 +1442,27 @@
     log(`SAVED HD SNAPSHOT: ${link.download}`, "ok");
   }
 
-  // --- Image Loading ---
+  // --- Media Loading (Images & Videos) ---
+  function clearLoadedVideo() {
+    if (state.loadedVideo) {
+      state.loadedVideo.pause();
+      state.loadedVideo.removeAttribute("src");
+      state.loadedVideo.load();
+      state.loadedVideo = null;
+    }
+    if (state.videoObjectUrl) {
+      URL.revokeObjectURL(state.videoObjectUrl);
+      state.videoObjectUrl = null;
+    }
+    state.videoPlaying = false;
+  }
+
   function loadImageFromSrc(src, filename) {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
+      clearLoadedVideo();
+      state.mediaType = "image";
       state.loadedImage = img;
       state.imageName = filename;
       sourceStatus.textContent = filename.slice(0, 18);
@@ -1145,27 +1470,97 @@
       processImageToAscii(img);
     };
     img.onerror = () => {
-      log(`ERROR: Could not load "${filename}". Upload a local image instead.`, "err");
+      log(`ERROR: Could not load "${filename}". Upload a local image or video instead.`, "err");
     };
     img.src = src;
   }
 
+  function loadVideoFromFile(file) {
+    clearLoadedVideo();
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.crossOrigin = "anonymous";
+
+    video.addEventListener("loadeddata", () => {
+      state.loadedImage = null;
+      state.mediaType = "video";
+      state.loadedVideo = video;
+      state.videoObjectUrl = url;
+      state.imageName = file.name;
+      sourceStatus.textContent = file.name.slice(0, 18);
+      sourceStatus.classList.add("ready");
+      processVideoToAscii(video);
+    }, { once: true });
+
+    video.addEventListener("error", () => {
+      URL.revokeObjectURL(url);
+      log(`ERROR: Browser could not decode video "${file.name}". Try MP4 (H.264) or WebM.`, "err");
+    }, { once: true });
+
+    video.src = url;
+    video.load();
+  }
+
   function handleFile(file) {
-    if (!file || !file.type.startsWith("image/")) {
-      log("REJECTED: Please provide a valid image file (JPG, PNG, WEBP).", "err");
-      return;
+    if (!file) return;
+    if (file.type.startsWith("image/")) {
+      log(`LOADING IMAGE: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`, "info");
+      const reader = new FileReader();
+      reader.onload = (e) => loadImageFromSrc(e.target.result, file.name);
+      reader.readAsDataURL(file);
+    } else if (file.type.startsWith("video/")) {
+      const sizeStr = file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${(file.size / 1024).toFixed(1)} KB`;
+      log(`LOADING VIDEO: ${file.name} (${sizeStr})...`, "info");
+      loadVideoFromFile(file);
+    } else {
+      log("REJECTED: Please provide an image (JPG, PNG, WEBP) or video (MP4, WEBM, MOV).", "err");
     }
-    log(`LOADING FILE: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`, "info");
-    const reader = new FileReader();
-    reader.onload = (e) => loadImageFromSrc(e.target.result, file.name);
-    reader.readAsDataURL(file);
+  }
+
+  function reprocessCurrentMedia() {
+    if (state.mediaType === "video" && state.loadedVideo) {
+      processVideoToAscii(state.loadedVideo);
+    } else if (state.loadedImage) {
+      processImageToAscii(state.loadedImage);
+    }
+  }
+
+  function replayCurrentMedia() {
+    if (!hasMedia() || state.isRecording) return;
+    randomizeParticles();
+    if (state.mediaType === "video" && state.loadedVideo) {
+      state.videoPlaying = false;
+      state.loadedVideo.pause();
+      try { state.loadedVideo.currentTime = 0; } catch (_) {}
+    } else {
+      resetBlinkState(randRange(0.7, 1.4), false);
+    }
+    state.elapsed = 0;
+    state.paused = false;
+    updateMetaUI();
+  }
+
+  function togglePause() {
+    if (!hasMedia() || state.isRecording) return;
+    state.paused = !state.paused;
+    if (state.mediaType === "video" && state.loadedVideo && state.elapsed >= state.introDuration) {
+      if (state.paused) state.loadedVideo.pause();
+      else state.loadedVideo.play().catch(() => {});
+    }
+    updateMetaUI();
   }
 
   // --- UI Helpers ---
   function updateMetaUI() {
     gridMeta.textContent = state.cols ? `GRID: ${state.cols} × ${state.rows}` : "GRID: --- × ---";
     resMeta.textContent = state.cols ? `RES: ${state.winW}×${state.winH}` : "RES: ---";
-    durationMeta.textContent = `CLIP: ${(state.introDuration + state.holdDuration).toFixed(1)}s`;
+    durationMeta.textContent = `CLIP: ${getClipDuration().toFixed(1)}s`;
     playPauseBtn.innerHTML = state.paused ? "<span>▶ RESUME</span>" : "<span>⏸ PAUSE</span>";
   }
 
@@ -1180,12 +1575,15 @@
   function setTheme(themeKey) {
     if (!THEME_PALETTES[themeKey]) return false;
     state.theme = themeKey;
-    document.documentElement.setAttribute("data-theme", themeKey);
+    if (state.colorMode !== "theme") {
+      state.colorMode = "theme";
+      colorModeSelect.value = "theme";
+    }
     document.querySelectorAll(".theme-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.theme === themeKey);
     });
     buildGlyphAtlas(themeKey);
-    log(`THEME -> ${themeKey.toUpperCase()}`, "info");
+    log(`DISPLAY_COLOR -> ${themeKey.toUpperCase()}`, "info");
     return true;
   }
 
@@ -1203,7 +1601,7 @@
 
     switch (cmd) {
       case "help":
-        log("CMDS: theme [green|amber|cyan|mono], fx [swirl|vortex|matrix|glitch|wave], charset [standard|detailed|blocks|binary], color [theme|rgb], cols [70-200], sample [portrait|eyes], blink [on|off], replay, pause, export, snap, clear", "ok");
+        log("CMDS: theme [green|mono], fx [swirl|vortex|matrix|glitch|wave], charset [standard|detailed|blocks|binary], color [theme|rgb], cols [70-200], sample [eyes], blink [on|off|<speed>], replay, pause, export, snap, clear", "ok");
         break;
       case "blink": {
         const maybeNum = parseFloat(arg === "speed" ? args[1] : arg);
@@ -1212,6 +1610,7 @@
           eyeBlinkCheck.checked = state.enableBlink;
           if (!state.enableBlink) { state.activeBlink = null; state.blinkIdxPerEye = [0, 0]; }
           enableActions(Boolean(state.loadedImage));
+          updateBlinkPatternTag(true);
           log(`EYE_BLINK -> ${state.enableBlink ? "ON" : "OFF"}`, "ok");
         } else if (!isNaN(maybeNum) && maybeNum >= 0.25 && maybeNum <= 3.0) {
           state.blinkSpeed = maybeNum;
@@ -1227,13 +1626,13 @@
         break;
       }
       case "theme":
-        if (!setTheme(arg)) log("USAGE: theme green | amber | cyan | mono", "warn");
+        if (!setTheme(arg)) log("USAGE: theme green | mono", "warn");
         break;
       case "fx":
         if (["swirl", "vortex", "matrix", "glitch", "wave"].includes(arg)) {
           state.fxMode = arg;
           fxModeSelect.value = arg;
-          if (state.loadedImage) { randomizeParticles(); state.elapsed = 0; state.paused = false; updateMetaUI(); }
+          replayCurrentMedia();
           log(`FX_MODE -> ${arg.toUpperCase()}`, "ok");
         } else {
           log("USAGE: fx swirl | vortex | matrix | glitch | wave", "warn");
@@ -1244,7 +1643,7 @@
           state.charset = arg;
           charsetSelect.value = arg;
           buildGlyphAtlas(state.theme);
-          if (state.loadedImage) processImageToAscii(state.loadedImage);
+          reprocessCurrentMedia();
           log(`CHARSET -> ${arg.toUpperCase()}`, "ok");
         } else {
           log("USAGE: charset standard | detailed | blocks | binary", "warn");
@@ -1265,32 +1664,31 @@
           state.targetCols = n;
           colsRange.value = n;
           colsVal.textContent = n;
-          if (state.loadedImage) processImageToAscii(state.loadedImage);
+          reprocessCurrentMedia();
         } else {
           log("USAGE: cols <70..200>", "warn");
         }
         break;
       }
       case "sample":
-        if (arg.startsWith("eye")) loadImageFromSrc("./eyes_closeup.jpg", "eyes_closeup.jpg");
-        else loadImageFromSrc("./portrait.jpg", "portrait.jpg");
+        loadImageFromSrc("./eyes_closeup.jpg", "eyes_closeup.jpg");
         break;
       case "replay":
-        if (state.loadedImage && !state.isRecording) { randomizeParticles(); state.elapsed = 0; state.paused = false; updateMetaUI(); }
+        replayCurrentMedia();
         break;
       case "pause":
       case "play":
-        if (state.loadedImage && !state.isRecording) { state.paused = !state.paused; updateMetaUI(); }
+        togglePause();
         break;
       case "export":
       case "render":
-        if (state.loadedImage) renderAndDownloadVideo();
-        else log("Load an image first before exporting.", "warn");
+        if (hasMedia()) renderAndDownloadVideo();
+        else log("Load an image or video first before exporting.", "warn");
         break;
       case "snap":
       case "png":
-        if (state.loadedImage) saveSnapshotPng();
-        else log("Load an image first.", "warn");
+        if (hasMedia()) saveSnapshotPng();
+        else log("Load an image or video first.", "warn");
         break;
       case "clear":
       case "cls":
@@ -1300,6 +1698,42 @@
         log(`Unknown command "${cmd}". Type 'help' for commands.`, "err");
     }
   }
+
+  // Magnifier Lens on Screen Hover (1cm radius circle)
+  canvasStage.addEventListener("mousemove", (e) => {
+    if (!hasMedia() || state.isRecording) {
+      state.magVisible = false;
+      magnifierLens.classList.add("hidden");
+      return;
+    }
+    const stageRect = canvasStage.getBoundingClientRect();
+    const cRect = canvas.getBoundingClientRect();
+    if (
+      cRect.width > 0 &&
+      cRect.height > 0 &&
+      e.clientX >= cRect.left &&
+      e.clientX <= cRect.right &&
+      e.clientY >= cRect.top &&
+      e.clientY <= cRect.bottom
+    ) {
+      state.magVisible = true;
+      state.magU = (e.clientX - cRect.left) / cRect.width;
+      state.magV = (e.clientY - cRect.top) / cRect.height;
+      state.magScaleX = canvas.width / cRect.width;
+      state.magScaleY = canvas.height / cRect.height;
+      magnifierLens.style.left = `${e.clientX - stageRect.left}px`;
+      magnifierLens.style.top = `${e.clientY - stageRect.top}px`;
+      magnifierLens.classList.remove("hidden");
+    } else {
+      state.magVisible = false;
+      magnifierLens.classList.add("hidden");
+    }
+  });
+
+  canvasStage.addEventListener("mouseleave", () => {
+    state.magVisible = false;
+    magnifierLens.classList.add("hidden");
+  });
 
   // --- Event Listeners ---
   dropZone.addEventListener("click", () => fileInput.click());
@@ -1356,19 +1790,14 @@
 
   fxModeSelect.addEventListener("change", () => {
     state.fxMode = fxModeSelect.value;
-    if (state.loadedImage) {
-      randomizeParticles();
-      state.elapsed = 0;
-      state.paused = false;
-      updateMetaUI();
-    }
+    replayCurrentMedia();
     log(`FX_MODE -> ${state.fxMode.toUpperCase()}`, "info");
   });
 
   charsetSelect.addEventListener("change", () => {
     state.charset = charsetSelect.value;
     buildGlyphAtlas(state.theme);
-    if (state.loadedImage) processImageToAscii(state.loadedImage);
+    reprocessCurrentMedia();
     log(`CHARSET -> ${state.charset.toUpperCase()}`, "info");
   });
 
@@ -1382,7 +1811,7 @@
     colsVal.textContent = state.targetCols;
   });
   colsRange.addEventListener("change", () => {
-    if (state.loadedImage) processImageToAscii(state.loadedImage);
+    reprocessCurrentMedia();
   });
 
   introRange.addEventListener("input", () => {
@@ -1402,7 +1831,7 @@
     contrastVal.textContent = `${state.contrast.toFixed(2)}x`;
   });
   contrastRange.addEventListener("change", () => {
-    if (state.loadedImage) processImageToAscii(state.loadedImage);
+    reprocessCurrentMedia();
   });
 
   bakeCrtCheck.addEventListener("change", () => {
@@ -1418,7 +1847,8 @@
     } else {
       state.blinkTimer = 0.6;
     }
-    enableActions(Boolean(state.loadedImage));
+    enableActions(hasMedia());
+    updateBlinkPatternTag(true);
     log(`EYE_BLINK -> ${state.enableBlink ? "ON" : "OFF"}`, "info");
   });
 
@@ -1428,7 +1858,7 @@
   });
 
   blinkNowBtn.addEventListener("click", () => {
-    if (state.loadedImage && state.enableBlink && state.hasBlinkFrames) {
+    if (hasMedia() && state.enableBlink && state.hasBlinkFrames && state.elapsed >= state.introDuration) {
       startRandomBlink(false);
     }
   });
@@ -1439,7 +1869,7 @@
     state.colorMode = "theme";
     state.targetCols = 150;
     state.introDuration = 5.0;
-    state.holdDuration = 3.0;
+    state.holdDuration = 15.0;
     state.contrast = 1.15;
     state.bakeCrt = true;
     state.enableBlink = true;
@@ -1452,8 +1882,8 @@
     colsVal.textContent = "150";
     introRange.value = 5.0;
     introVal.textContent = "5.0s";
-    holdRange.value = 3.0;
-    holdVal.textContent = "3.0s";
+    holdRange.value = 15.0;
+    holdVal.textContent = "15.0s";
     contrastRange.value = 1.15;
     contrastVal.textContent = "1.15x";
     bakeCrtCheck.checked = true;
@@ -1463,7 +1893,7 @@
 
     buildGlyphAtlas(state.theme);
     updateMetaUI();
-    if (state.loadedImage) processImageToAscii(state.loadedImage);
+    reprocessCurrentMedia();
     log("PARAMETERS RESET TO DEFAULT.", "info");
   });
 
@@ -1473,19 +1903,12 @@
   });
 
   replayBtn.addEventListener("click", () => {
-    if (!state.loadedImage || state.isRecording) return;
-    randomizeParticles();
-    state.elapsed = 0;
-    state.paused = false;
-    updateMetaUI();
+    if (!hasMedia() || state.isRecording) return;
+    replayCurrentMedia();
     log("REPLAYING INTRO SEQUENCE...", "info");
   });
 
-  playPauseBtn.addEventListener("click", () => {
-    if (!state.loadedImage || state.isRecording) return;
-    state.paused = !state.paused;
-    updateMetaUI();
-  });
+  playPauseBtn.addEventListener("click", togglePause);
 
   snapshotBtn.addEventListener("click", saveSnapshotPng);
   exportVideoBtn.addEventListener("click", renderAndDownloadVideo);
@@ -1518,26 +1941,18 @@
     if (e.key === "/") {
       e.preventDefault();
       cliInput.focus();
-    } else if (e.code === "Space" && state.loadedImage && !state.isRecording) {
+    } else if (e.code === "Space" && hasMedia() && !state.isRecording) {
       e.preventDefault();
-      state.paused = !state.paused;
-      updateMetaUI();
-    } else if ((e.key === "b" || e.key === "B") && state.loadedImage && state.enableBlink && state.hasBlinkFrames) {
+      togglePause();
+    } else if ((e.key === "b" || e.key === "B") && hasMedia() && state.enableBlink && state.hasBlinkFrames && state.elapsed >= state.introDuration) {
       startRandomBlink(false);
-    } else if ((e.key === "r" || e.key === "R") && state.loadedImage && !state.isRecording) {
-      randomizeParticles();
-      state.elapsed = 0;
-      state.paused = false;
-      updateMetaUI();
-    } else if ((e.key === "s" || e.key === "S") && state.loadedImage) {
+    } else if ((e.key === "r" || e.key === "R") && hasMedia() && !state.isRecording) {
+      replayCurrentMedia();
+    } else if ((e.key === "s" || e.key === "S") && hasMedia()) {
       saveSnapshotPng();
     } else if (e.key === "1") {
       setTheme("green");
     } else if (e.key === "2") {
-      setTheme("amber");
-    } else if (e.key === "3") {
-      setTheme("cyan");
-    } else if (e.key === "4") {
       setTheme("mono");
     }
   });

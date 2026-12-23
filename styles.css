@@ -18,32 +18,6 @@
 }
 
 /* Themes */
-html[data-theme="amber"] {
-  --bg: #090602;
-  --bg-panel: #110b04;
-  --bg-elevated: #1a1106;
-  --accent: #ffb000;
-  --accent-dim: rgba(255, 176, 0, 0.28);
-  --accent-soft: rgba(255, 176, 0, 0.12);
-  --accent-glow: rgba(255, 176, 0, 0.45);
-  --text: #ffe4a8;
-  --text-muted: #997028;
-  --border: rgba(255, 176, 0, 0.3);
-}
-
-html[data-theme="cyan"] {
-  --bg: #03080b;
-  --bg-panel: #061016;
-  --bg-elevated: #0a1922;
-  --accent: #00e5ff;
-  --accent-dim: rgba(0, 229, 255, 0.26);
-  --accent-soft: rgba(0, 229, 255, 0.11);
-  --accent-glow: rgba(0, 229, 255, 0.45);
-  --text: #c9f6ff;
-  --text-muted: #4b8a99;
-  --border: rgba(0, 229, 255, 0.28);
-}
-
 html[data-theme="mono"] {
   --bg: #050505;
   --bg-panel: #0b0b0b;
@@ -184,7 +158,9 @@ body.scanlines-on .crt-overlay {
 }
 
 .theme-switcher {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  width: 100%;
   border: 1px solid var(--border);
   background: var(--bg);
 }
@@ -194,10 +170,11 @@ body.scanlines-on .crt-overlay {
   color: var(--text-muted);
   border: none;
   border-right: 1px solid var(--border);
-  padding: 5px 9px;
+  padding: 6px 6px;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
+  text-align: center;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -250,7 +227,7 @@ body.scanlines-on .crt-overlay {
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 270px 1fr 275px;
+  grid-template-columns: 270px 1fr 290px;
   gap: 8px;
   min-height: 0;
   overflow: hidden;
@@ -284,19 +261,23 @@ body.scanlines-on .crt-overlay {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.05em;
   color: var(--accent);
   padding-bottom: 4px;
   border-bottom: 1px dashed var(--border);
+  white-space: nowrap;
 }
 
 .panel-tag {
-  font-size: 10px;
-  padding: 2px 6px;
+  font-size: 9.5px;
+  padding: 2px 5px;
   border: 1px solid var(--border);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .panel-tag.ready {
@@ -561,13 +542,21 @@ input[type="range"]::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding-top: 4px;
+  flex-wrap: nowrap;
 }
 
 .blink-hint {
   font-size: 10px;
   color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.blink-panel-footer .mini-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 3px 7px;
 }
 
 .blink-panel-footer .mini-btn:disabled {
@@ -630,6 +619,24 @@ input[type="range"]::-moz-range-thumb {
   object-fit: contain;
   display: block;
   box-shadow: 0 0 28px rgba(0, 0, 0, 0.9);
+  cursor: none;
+}
+
+.magnifier-lens {
+  position: absolute;
+  width: 2cm;
+  height: 2cm;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 0 14px var(--accent-glow), inset 0 0 10px rgba(0, 0, 0, 0.65);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 6;
+  background: #000;
+}
+
+.magnifier-lens.hidden {
+  display: none;
 }
 
 /* Export Progress Overlay */

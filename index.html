@@ -30,12 +30,6 @@
       </div>
 
       <div class="header-right">
-        <div class="theme-switcher" role="group" aria-label="Terminal color theme">
-          <button class="theme-btn active" data-theme="green" title="Phosphor Green (Key 1)">GRN</button>
-          <button class="theme-btn" data-theme="amber" title="Vintage Amber (Key 2)">AMB</button>
-          <button class="theme-btn" data-theme="cyan" title="Cyber Cyan (Key 3)">CYN</button>
-          <button class="theme-btn" data-theme="mono" title="Monochrome Studio (Key 4)">MONO</button>
-        </div>
         <button id="toggleScanlines" class="chip-btn active" title="Toggle CRT scanlines overlay">CRT:ON</button>
         <div class="telemetry-badge" id="fpsBadge">60 FPS</div>
       </div>
@@ -52,16 +46,15 @@
             <span class="panel-tag" id="sourceStatus">IDLE</span>
           </div>
 
-          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload image file">
-            <input type="file" id="fileInput" accept="image/*" hidden />
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload image or video file">
+            <input type="file" id="fileInput" accept="image/*,video/*" hidden />
             <div class="drop-icon">[ ↑ ]</div>
-            <div class="drop-title">DROP IMAGE HERE</div>
-            <div class="drop-sub">or click to browse · JPG, PNG, WEBP</div>
+            <div class="drop-title">DROP IMAGE OR VIDEO</div>
+            <div class="drop-sub">or click to browse · JPG, PNG, WEBP, MP4, WEBM</div>
           </div>
 
           <div class="sample-row">
-            <span class="sample-label">SAMPLES:</span>
-            <button class="mini-btn" data-sample="portrait.jpg">portrait.jpg</button>
+            <span class="sample-label">SAMPLE:</span>
             <button class="mini-btn" data-sample="eyes_closeup.jpg">eyes_closeup.jpg</button>
           </div>
         </section>
@@ -85,7 +78,7 @@
               <span class="sep">|</span>
               <span id="resMeta">RES: ---</span>
               <span class="sep">|</span>
-              <span id="durationMeta">CLIP: 8.0s</span>
+              <span id="durationMeta">CLIP: 20.0s</span>
               <span class="sep">|</span>
               <span id="stateMeta">STATE: STANDBY</span>
             </div>
@@ -97,6 +90,7 @@
 
           <div class="canvas-stage" id="canvasStage">
             <canvas id="asciiCanvas"></canvas>
+            <canvas id="magnifierLens" class="magnifier-lens hidden" aria-hidden="true"></canvas>
 
             <!-- Recording Progress HUD -->
             <div id="exportOverlay" class="export-overlay hidden">
@@ -137,7 +131,7 @@
             type="text"
             id="cliInput"
             class="cli-input"
-            placeholder="type 'help', 'theme cyan', 'fx vortex', 'charset detailed', 'export'  (press / to focus)"
+            placeholder="type 'help', 'theme mono', 'fx vortex', 'charset detailed', 'export'  (press / to focus)"
             spellcheck="false"
           />
           <div class="cli-hints">
@@ -145,7 +139,7 @@
             <kbd>B</kbd> Blink
             <kbd>R</kbd> Replay
             <kbd>S</kbd> PNG
-            <kbd>1-4</kbd> Theme
+            <kbd>1-2</kbd> Theme
           </div>
         </form>
       </section>
@@ -204,22 +198,20 @@
             <input type="range" id="colsRange" min="70" max="200" step="10" value="150" />
           </div>
 
-          <div class="control-row-2">
-            <div class="control-group">
-              <div class="control-label">
-                <label for="introRange">INTRO</label>
-                <span class="val-readout" id="introVal">5.0s</span>
-              </div>
-              <input type="range" id="introRange" min="1.0" max="10.0" step="0.5" value="5.0" />
+          <div class="control-group">
+            <div class="control-label">
+              <label for="introRange">INTRO</label>
+              <span class="val-readout" id="introVal">5.0s</span>
             </div>
+            <input type="range" id="introRange" min="1.0" max="10.0" step="0.5" value="5.0" />
+          </div>
 
-            <div class="control-group">
-              <div class="control-label">
-                <label for="holdRange">HOLD</label>
-                <span class="val-readout" id="holdVal">3.0s</span>
-              </div>
-              <input type="range" id="holdRange" min="1.0" max="6.0" step="0.5" value="3.0" />
+          <div class="control-group">
+            <div class="control-label">
+              <label for="holdRange">HOLD</label>
+              <span class="val-readout" id="holdVal">15.0s</span>
             </div>
+            <input type="range" id="holdRange" min="1.0" max="30.0" step="1.0" value="15.0" />
           </div>
 
           <div class="control-group">
@@ -242,7 +234,7 @@
         <section class="panel">
           <div class="panel-header">
             <span>04 // EYE_BLINK_FX</span>
-            <span class="panel-tag ready" id="blinkPatternTag">AUTO · 20–45s</span>
+            <span class="panel-tag ready" id="blinkPatternTag">AUTO · 5–10s</span>
           </div>
 
           <div class="toggle-row">
@@ -261,8 +253,20 @@
           </div>
 
           <div class="blink-panel-footer">
-            <span class="blink-hint">Randomizes pattern every 20–45s</span>
+            <span class="blink-hint">Auto-rotates every 5–10s</span>
             <button type="button" id="blinkNowBtn" class="mini-btn" disabled title="Trigger blink now (Key B)">BLINK NOW</button>
+          </div>
+        </section>
+
+        <!-- Phosphor Theme Switcher -->
+        <section class="panel">
+          <div class="panel-header">
+            <span>05 // PHOSPHOR_THEME</span>
+            <span class="panel-tag">KEYS 1–2</span>
+          </div>
+          <div class="theme-switcher" role="group" aria-label="Terminal color theme">
+            <button class="theme-btn" data-theme="green" title="Phosphor Green (Key 1)">GRN</button>
+            <button class="theme-btn active" data-theme="mono" title="Monochrome Studio (Key 2)">MONO</button>
           </div>
         </section>
       </aside>
