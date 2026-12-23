@@ -8,8 +8,8 @@
   const CHARSETS = {
     standard: " .,:;-~=+*o#%&@",
     detailed: " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$",
-    blocks:   " ░▒▓█",
-    binary:   "  .01",
+    blocks: " ░▒▓█",
+    binary: "  .01",
   };
 
   const NUM_LEVELS = 64;
@@ -22,7 +22,7 @@
 
   const THEME_PALETTES = {
     green: { r: 51, g: 255, b: 102, bg: "#030704", glow: "rgba(51, 255, 102, 0.55)" },
-    mono:  { r: 245, g: 245, b: 245, bg: "#000000", glow: "rgba(255, 255, 255, 0.40)" },
+    mono: { r: 245, g: 245, b: 245, bg: "#000000", glow: "rgba(255, 255, 255, 0.40)" },
   };
 
   // Eye-blink presets keyed by lowercase filename (normalized cx, cy, rx, ry)
@@ -109,7 +109,7 @@
   const ctx = canvas.getContext("2d", { alpha: false });
   const canvasStage = document.getElementById("canvasStage");
   const magnifierLens = document.getElementById("magnifierLens");
-  const magCtx = magnifierLens.getContext("2d");
+  const magCtx = magnifierLens.getContext("2d", { alpha: false });
   const dropZone = document.getElementById("dropZone");
   const fileInput = document.getElementById("fileInput");
   const terminalLog = document.getElementById("terminalLog");
@@ -139,6 +139,8 @@
   const blinkSpeedVal = document.getElementById("blinkSpeedVal");
   const blinkNowBtn = document.getElementById("blinkNowBtn");
   const blinkPatternTag = document.getElementById("blinkPatternTag");
+  const magnifierCheck = document.getElementById("magnifierCheck");
+  const magStatusTag = document.getElementById("magStatusTag");
 
   const replayBtn = document.getElementById("replayBtn");
   const playPauseBtn = document.getElementById("playPauseBtn");
@@ -209,12 +211,26 @@
     cliHistory: [],
     cliHistIdx: -1,
 
+    magEnabled: true,
     magVisible: false,
     magU: 0.5,
     magV: 0.5,
     magScaleX: 1,
     magScaleY: 1,
+    magLensW: 76,
+    magLensH: 76,
+    magStageRect: null,
+    magCanvasRect: null,
+
+    lockedFrameCache: [],
+    crtCache: null,
+    crtCacheW: 0,
+    crtCacheH: 0,
   };
+
+  function invalidateFrameCache() {
+    state.lockedFrameCache = [];
+  }
 
   // --- Logging ---
   function log(msg, level = "info") {
@@ -733,6 +749,7 @@
 
     state.particles = particles;
     state.hasBlinkFrames = blinkGrids.length > 1;
+    invalidateFrameCache();
     randomizeParticles();
     state.elapsed = 0;
     state.paused = false;
@@ -852,7 +869,7 @@
     state.hasBlinkFrames = false;
     state.videoPlaying = false;
     video.pause();
-    try { video.currentTime = 0; } catch (_) {}
+    try { video.currentTime = 0; } catch (_) { }
 
     randomizeParticles();
     state.elapsed = 0;
@@ -1064,6 +1081,76 @@
     // Subtle traveling phosphor sweep band during hold phase
     const sweepY = ((postTime * 0.35) % 1.4 - 0.2) * winH;
 
+    // Fast cached path for locked still images (preserves shimmer + CRT sweep + glitch identically)
+    if (!inIntro && state.mediaType === "image" && !glitchActive) {
+      const bIdx = state.enableBlink && state.hasBlinkFrames ? (state.blinkIdxPerEye[0] || 0) : 0;
+      let cached = state.lockedFrameCache[bIdx];
+      if (!cached) {
+        cached = document.createElement("canvas");
+        cached.width = winW;
+        cached.height = winH;
+        const cctx = cached.getContext("2d", { alpha: false });
+        cctx.fillStyle = pal.bg;
+        cctx.fillRect(0, 0, winW, winH);
+        if (useRgb) {
+          cctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+          cctx.textBaseline = "top";
+        }
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const level = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
+          const ch = p.blinkChars && bIdx > 0 ? p.blinkChars[bIdx] : p.ch;
+          if (level <= 0 || ch === " ") continue;
+          if (useRgb) {
+            cctx.fillStyle = p.blinkRgb && bIdx > 0 ? p.blinkRgb[bIdx] : p.rgbStr;
+            cctx.fillText(ch, p.tx | 0, p.ty | 0);
+          } else {
+            const entry = glyphAtlas[level];
+            if (entry) {
+              cctx.drawImage(entry.canvas, (p.tx | 0) - entry.pad, (p.ty | 0) - entry.pad);
+            }
+          }
+        }
+        state.lockedFrameCache[bIdx] = cached;
+      }
+
+      ctx.drawImage(cached, 0, 0);
+
+      // Draw only the small subset of shimmering / sweep-highlighted glyphs in phosphor mode
+      if (!useRgb) {
+        const sweepBand = 38 * RENDER_SCALE;
+        const invSweepBand = 1 / sweepBand;
+        ctx.fillStyle = pal.bg;
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const baseLevel = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
+          if (baseLevel <= 4) continue;
+          let level = baseLevel;
+          const distSweep = Math.abs(p.ty - sweepY);
+          if (distSweep < sweepBand && level > 6) {
+            level = Math.min(NUM_LEVELS - 1, level + Math.round((1 - distSweep * invSweepBand) * 5));
+          }
+          if (Math.sin(postTime * 2.6 + p.phase) > 0.92) {
+            level = Math.min(NUM_LEVELS - 1, level + 4);
+          }
+          if (level !== baseLevel) {
+            const entry = glyphAtlas[level];
+            if (entry) {
+              const ix = p.tx | 0;
+              const iy = p.ty | 0;
+              ctx.fillRect(ix, iy, CELL_W, CELL_H);
+              ctx.drawImage(entry.canvas, ix - entry.pad, iy - entry.pad);
+            }
+          }
+        }
+      }
+
+      if (state.bakeCrt) {
+        drawCrtEffects(winW, winH);
+      }
+      return;
+    }
+
     const blinkActive = !inIntro && state.enableBlink && state.hasBlinkFrames;
     const blinkIdxPerEye = state.blinkIdxPerEye;
 
@@ -1161,27 +1248,48 @@
   }
 
   function drawCrtEffects(w, h) {
-    // Clean, moire-free scanlines spaced for HiDPI video encoding
-    ctx.fillStyle = "rgba(0, 0, 0, 0.11)";
-    const step = 2 * RENDER_SCALE;
-    for (let y = 0; y < h; y += step) {
-      ctx.fillRect(0, y, w, 1);
-    }
+    if (!state.crtCache || state.crtCacheW !== w || state.crtCacheH !== h) {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const cctx = c.getContext("2d");
 
-    // Subtle edge vignette
-    const grad = ctx.createRadialGradient(
-      w / 2, h / 2, Math.min(w, h) * 0.38,
-      w / 2, h / 2, Math.max(w, h) * 0.74
-    );
-    grad.addColorStop(0, "rgba(0,0,0,0)");
-    grad.addColorStop(1, "rgba(0,0,0,0.34)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+      // Clean, moire-free scanlines spaced for HiDPI video encoding
+      cctx.fillStyle = "rgba(0, 0, 0, 0.11)";
+      const step = 2 * RENDER_SCALE;
+      for (let y = 0; y < h; y += step) {
+        cctx.fillRect(0, y, w, 1);
+      }
+
+      // Subtle edge vignette
+      const grad = cctx.createRadialGradient(
+        w / 2, h / 2, Math.min(w, h) * 0.38,
+        w / 2, h / 2, Math.max(w, h) * 0.74
+      );
+      grad.addColorStop(0, "rgba(0,0,0,0)");
+      grad.addColorStop(1, "rgba(0,0,0,0.34)");
+      cctx.fillStyle = grad;
+      cctx.fillRect(0, 0, w, h);
+
+      state.crtCache = c;
+      state.crtCacheW = w;
+      state.crtCacheH = h;
+    }
+    ctx.drawImage(state.crtCache, 0, 0);
+  }
+
+  function refreshMagnifierRects() {
+    state.magStageRect = canvasStage.getBoundingClientRect();
+    state.magCanvasRect = canvas.getBoundingClientRect();
+    if (magnifierLens.clientWidth > 0) {
+      state.magLensW = magnifierLens.clientWidth;
+      state.magLensH = magnifierLens.clientHeight;
+    }
   }
 
   function renderMagnifier() {
-    const lensW = magnifierLens.clientWidth;
-    const lensH = magnifierLens.clientHeight;
+    const lensW = state.magLensW;
+    const lensH = state.magLensH;
     if (!lensW || !lensH || !canvas.width || !canvas.height) return;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1201,8 +1309,7 @@
     const pal = THEME_PALETTES[state.theme] || THEME_PALETTES.mono;
     magCtx.fillStyle = pal.bg;
     magCtx.fillRect(0, 0, pxW, pxH);
-    magCtx.imageSmoothingEnabled = true;
-    magCtx.imageSmoothingQuality = "high";
+    magCtx.imageSmoothingEnabled = false;
     magCtx.drawImage(canvas, srcX, srcY, srcW, srcH, 0, 0, pxW, pxH);
 
     // Subtle center reticle dot
@@ -1236,7 +1343,7 @@
         if (state.mediaType === "video" && state.loadedVideo) {
           if (state.elapsed >= state.introDuration && !state.videoPlaying) {
             state.videoPlaying = true;
-            state.loadedVideo.play().catch(() => {});
+            state.loadedVideo.play().catch(() => { });
           }
         }
 
@@ -1354,7 +1461,7 @@
     if (state.mediaType === "video" && state.loadedVideo) {
       state.videoPlaying = false;
       state.loadedVideo.pause();
-      try { state.loadedVideo.currentTime = 0; } catch (_) {}
+      try { state.loadedVideo.currentTime = 0; } catch (_) { }
     } else {
       resetBlinkState(0.75, true);
     }
@@ -1537,7 +1644,7 @@
     if (state.mediaType === "video" && state.loadedVideo) {
       state.videoPlaying = false;
       state.loadedVideo.pause();
-      try { state.loadedVideo.currentTime = 0; } catch (_) {}
+      try { state.loadedVideo.currentTime = 0; } catch (_) { }
     } else {
       resetBlinkState(randRange(0.7, 1.4), false);
     }
@@ -1551,7 +1658,7 @@
     state.paused = !state.paused;
     if (state.mediaType === "video" && state.loadedVideo && state.elapsed >= state.introDuration) {
       if (state.paused) state.loadedVideo.pause();
-      else state.loadedVideo.play().catch(() => {});
+      else state.loadedVideo.play().catch(() => { });
     }
     updateMetaUI();
   }
@@ -1583,6 +1690,7 @@
       b.classList.toggle("active", b.dataset.theme === themeKey);
     });
     buildGlyphAtlas(themeKey);
+    invalidateFrameCache();
     log(`DISPLAY_COLOR -> ${themeKey.toUpperCase()}`, "info");
     return true;
   }
@@ -1653,6 +1761,7 @@
         if (arg === "theme" || arg === "rgb") {
           state.colorMode = arg;
           colorModeSelect.value = arg;
+          invalidateFrameCache();
           log(`COLOR -> ${arg.toUpperCase()}`, "ok");
         } else {
           log("USAGE: color theme | rgb", "warn");
@@ -1699,15 +1808,28 @@
     }
   }
 
-  // Magnifier Lens on Screen Hover (1cm radius circle)
+  // Magnifier Lens on Screen Hover (1cm radius circle, GPU-composited zero-reflow)
+  canvasStage.addEventListener("mouseenter", () => {
+    refreshMagnifierRects();
+  });
+
+  window.addEventListener("resize", () => {
+    if (state.magVisible) refreshMagnifierRects();
+  });
+
   canvasStage.addEventListener("mousemove", (e) => {
-    if (!hasMedia() || state.isRecording) {
-      state.magVisible = false;
-      magnifierLens.classList.add("hidden");
+    if (!state.magEnabled || !hasMedia() || state.isRecording) {
+      if (state.magVisible) {
+        state.magVisible = false;
+        magnifierLens.classList.add("hidden");
+      }
       return;
     }
-    const stageRect = canvasStage.getBoundingClientRect();
-    const cRect = canvas.getBoundingClientRect();
+    if (!state.magStageRect || !state.magCanvasRect || state.magCanvasRect.width === 0) {
+      refreshMagnifierRects();
+    }
+    const stageRect = state.magStageRect;
+    const cRect = state.magCanvasRect;
     if (
       cRect.width > 0 &&
       cRect.height > 0 &&
@@ -1716,15 +1838,22 @@
       e.clientY >= cRect.top &&
       e.clientY <= cRect.bottom
     ) {
-      state.magVisible = true;
+      if (!state.magVisible) {
+        state.magVisible = true;
+        magnifierLens.classList.remove("hidden");
+        if (magnifierLens.clientWidth > 0) {
+          state.magLensW = magnifierLens.clientWidth;
+          state.magLensH = magnifierLens.clientHeight;
+        }
+      }
       state.magU = (e.clientX - cRect.left) / cRect.width;
       state.magV = (e.clientY - cRect.top) / cRect.height;
       state.magScaleX = canvas.width / cRect.width;
       state.magScaleY = canvas.height / cRect.height;
-      magnifierLens.style.left = `${e.clientX - stageRect.left}px`;
-      magnifierLens.style.top = `${e.clientY - stageRect.top}px`;
-      magnifierLens.classList.remove("hidden");
-    } else {
+      const lx = e.clientX - stageRect.left;
+      const ly = e.clientY - stageRect.top;
+      magnifierLens.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+    } else if (state.magVisible) {
       state.magVisible = false;
       magnifierLens.classList.add("hidden");
     }
@@ -1732,6 +1861,8 @@
 
   canvasStage.addEventListener("mouseleave", () => {
     state.magVisible = false;
+    state.magStageRect = null;
+    state.magCanvasRect = null;
     magnifierLens.classList.add("hidden");
   });
 
@@ -1803,6 +1934,7 @@
 
   colorModeSelect.addEventListener("change", () => {
     state.colorMode = colorModeSelect.value;
+    invalidateFrameCache();
     log(`COLOR -> ${state.colorMode.toUpperCase()}`, "info");
   });
 
@@ -1837,6 +1969,7 @@
   bakeCrtCheck.addEventListener("change", () => {
     state.bakeCrt = bakeCrtCheck.checked;
     buildGlyphAtlas(state.theme);
+    invalidateFrameCache();
   });
 
   eyeBlinkCheck.addEventListener("change", () => {
@@ -1863,6 +1996,18 @@
     }
   });
 
+  magnifierCheck.addEventListener("change", () => {
+    state.magEnabled = magnifierCheck.checked;
+    canvas.classList.toggle("mag-disabled", !state.magEnabled);
+    magStatusTag.textContent = state.magEnabled ? "ON" : "OFF";
+    magStatusTag.classList.toggle("ready", state.magEnabled);
+    if (!state.magEnabled) {
+      state.magVisible = false;
+      magnifierLens.classList.add("hidden");
+    }
+    log(`MAGNIFIER -> ${state.magEnabled ? "ON" : "OFF"}`, "info");
+  });
+
   resetParamsBtn.addEventListener("click", () => {
     state.fxMode = "swirl";
     state.charset = "standard";
@@ -1874,6 +2019,7 @@
     state.bakeCrt = true;
     state.enableBlink = true;
     state.blinkSpeed = 1.0;
+    state.magEnabled = true;
 
     fxModeSelect.value = "swirl";
     charsetSelect.value = "standard";
@@ -1890,6 +2036,10 @@
     eyeBlinkCheck.checked = true;
     blinkSpeedRange.value = 1.0;
     blinkSpeedVal.textContent = "1.00x";
+    magnifierCheck.checked = true;
+    canvas.classList.remove("mag-disabled");
+    magStatusTag.textContent = "ON";
+    magStatusTag.classList.add("ready");
 
     buildGlyphAtlas(state.theme);
     updateMetaUI();
