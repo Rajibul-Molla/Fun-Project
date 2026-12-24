@@ -7,7 +7,7 @@ import numpy as np
 import pygame
 
 # --- Configuration ---
-VIDEO_PATH = "eyes.mp4"          # Default media path (image or video, or pass via CLI)
+VIDEO_PATH = "eyes_closeup.jpg"  # Default media path (image or video, or pass via CLI)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 COLS = 170                       # Higher column count for sharper facial/edge detail
 CELL_W = 5                       # Width of each character cell in pixels

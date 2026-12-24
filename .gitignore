@@ -1,1 +1,8 @@
 __pycache__/
+*.py[cod]
+.venv/
+venv/
+.vercel
+ascii_output.png
+.DS_Store
+Thumbs.db
