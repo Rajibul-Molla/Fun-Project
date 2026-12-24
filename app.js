@@ -107,9 +107,6 @@
   // --- DOM Elements ---
   const canvas = document.getElementById("asciiCanvas");
   const ctx = canvas.getContext("2d", { alpha: false });
-  const canvasStage = document.getElementById("canvasStage");
-  const magnifierLens = document.getElementById("magnifierLens");
-  const magCtx = magnifierLens.getContext("2d", { alpha: false });
   const dropZone = document.getElementById("dropZone");
   const fileInput = document.getElementById("fileInput");
   const terminalLog = document.getElementById("terminalLog");
@@ -139,8 +136,6 @@
   const blinkSpeedVal = document.getElementById("blinkSpeedVal");
   const blinkNowBtn = document.getElementById("blinkNowBtn");
   const blinkPatternTag = document.getElementById("blinkPatternTag");
-  const magnifierCheck = document.getElementById("magnifierCheck");
-  const magStatusTag = document.getElementById("magStatusTag");
 
   const replayBtn = document.getElementById("replayBtn");
   const playPauseBtn = document.getElementById("playPauseBtn");
@@ -210,17 +205,6 @@
 
     cliHistory: [],
     cliHistIdx: -1,
-
-    magEnabled: true,
-    magVisible: false,
-    magU: 0.5,
-    magV: 0.5,
-    magScaleX: 1,
-    magScaleY: 1,
-    magLensW: 76,
-    magLensH: 76,
-    magStageRect: null,
-    magCanvasRect: null,
 
     lockedFrameCache: [],
     crtCache: null,
@@ -1278,47 +1262,6 @@
     ctx.drawImage(state.crtCache, 0, 0);
   }
 
-  function refreshMagnifierRects() {
-    state.magStageRect = canvasStage.getBoundingClientRect();
-    state.magCanvasRect = canvas.getBoundingClientRect();
-    if (magnifierLens.clientWidth > 0) {
-      state.magLensW = magnifierLens.clientWidth;
-      state.magLensH = magnifierLens.clientHeight;
-    }
-  }
-
-  function renderMagnifier() {
-    const lensW = state.magLensW;
-    const lensH = state.magLensH;
-    if (!lensW || !lensH || !canvas.width || !canvas.height) return;
-
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pxW = Math.round(lensW * dpr);
-    const pxH = Math.round(lensH * dpr);
-    if (magnifierLens.width !== pxW || magnifierLens.height !== pxH) {
-      magnifierLens.width = pxW;
-      magnifierLens.height = pxH;
-    }
-
-    const zoom = 2.6;
-    const srcW = (lensW * state.magScaleX) / zoom;
-    const srcH = (lensH * state.magScaleY) / zoom;
-    const srcX = state.magU * canvas.width - srcW * 0.5;
-    const srcY = state.magV * canvas.height - srcH * 0.5;
-
-    const pal = THEME_PALETTES[state.theme] || THEME_PALETTES.mono;
-    magCtx.fillStyle = pal.bg;
-    magCtx.fillRect(0, 0, pxW, pxH);
-    magCtx.imageSmoothingEnabled = false;
-    magCtx.drawImage(canvas, srcX, srcY, srcW, srcH, 0, 0, pxW, pxH);
-
-    // Subtle center reticle dot
-    magCtx.fillStyle = "rgba(51, 255, 102, 0.55)";
-    magCtx.beginPath();
-    magCtx.arc(pxW * 0.5, pxH * 0.5, 1.5 * dpr, 0, Math.PI * 2);
-    magCtx.fill();
-  }
-
   // --- Main Animation Loop ---
   function tick(now) {
     const dt = Math.min(0.1, (now - state.lastFrameTime) / 1000);
@@ -1398,10 +1341,6 @@
         renderLiveVideoFrame(state.elapsed);
       } else {
         renderAsciiFrame(state.elapsed);
-      }
-
-      if (state.magVisible) {
-        renderMagnifier();
       }
 
       if (!state.isRecording) {
@@ -1808,64 +1747,6 @@
     }
   }
 
-  // Magnifier Lens on Screen Hover (1cm radius circle, GPU-composited zero-reflow)
-  canvasStage.addEventListener("mouseenter", () => {
-    refreshMagnifierRects();
-  });
-
-  window.addEventListener("resize", () => {
-    if (state.magVisible) refreshMagnifierRects();
-  });
-
-  canvasStage.addEventListener("mousemove", (e) => {
-    if (!state.magEnabled || !hasMedia() || state.isRecording) {
-      if (state.magVisible) {
-        state.magVisible = false;
-        magnifierLens.classList.add("hidden");
-      }
-      return;
-    }
-    if (!state.magStageRect || !state.magCanvasRect || state.magCanvasRect.width === 0) {
-      refreshMagnifierRects();
-    }
-    const stageRect = state.magStageRect;
-    const cRect = state.magCanvasRect;
-    if (
-      cRect.width > 0 &&
-      cRect.height > 0 &&
-      e.clientX >= cRect.left &&
-      e.clientX <= cRect.right &&
-      e.clientY >= cRect.top &&
-      e.clientY <= cRect.bottom
-    ) {
-      if (!state.magVisible) {
-        state.magVisible = true;
-        magnifierLens.classList.remove("hidden");
-        if (magnifierLens.clientWidth > 0) {
-          state.magLensW = magnifierLens.clientWidth;
-          state.magLensH = magnifierLens.clientHeight;
-        }
-      }
-      state.magU = (e.clientX - cRect.left) / cRect.width;
-      state.magV = (e.clientY - cRect.top) / cRect.height;
-      state.magScaleX = canvas.width / cRect.width;
-      state.magScaleY = canvas.height / cRect.height;
-      const lx = e.clientX - stageRect.left;
-      const ly = e.clientY - stageRect.top;
-      magnifierLens.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
-    } else if (state.magVisible) {
-      state.magVisible = false;
-      magnifierLens.classList.add("hidden");
-    }
-  });
-
-  canvasStage.addEventListener("mouseleave", () => {
-    state.magVisible = false;
-    state.magStageRect = null;
-    state.magCanvasRect = null;
-    magnifierLens.classList.add("hidden");
-  });
-
   // --- Event Listeners ---
   dropZone.addEventListener("click", () => fileInput.click());
   dropZone.addEventListener("keydown", (e) => {
@@ -1996,18 +1877,6 @@
     }
   });
 
-  magnifierCheck.addEventListener("change", () => {
-    state.magEnabled = magnifierCheck.checked;
-    canvas.classList.toggle("mag-disabled", !state.magEnabled);
-    magStatusTag.textContent = state.magEnabled ? "ON" : "OFF";
-    magStatusTag.classList.toggle("ready", state.magEnabled);
-    if (!state.magEnabled) {
-      state.magVisible = false;
-      magnifierLens.classList.add("hidden");
-    }
-    log(`MAGNIFIER -> ${state.magEnabled ? "ON" : "OFF"}`, "info");
-  });
-
   resetParamsBtn.addEventListener("click", () => {
     state.fxMode = "swirl";
     state.charset = "standard";
@@ -2019,7 +1888,6 @@
     state.bakeCrt = true;
     state.enableBlink = true;
     state.blinkSpeed = 1.0;
-    state.magEnabled = true;
 
     fxModeSelect.value = "swirl";
     charsetSelect.value = "standard";
@@ -2036,10 +1904,6 @@
     eyeBlinkCheck.checked = true;
     blinkSpeedRange.value = 1.0;
     blinkSpeedVal.textContent = "1.00x";
-    magnifierCheck.checked = true;
-    canvas.classList.remove("mag-disabled");
-    magStatusTag.textContent = "ON";
-    magStatusTag.classList.add("ready");
 
     buildGlyphAtlas(state.theme);
     updateMetaUI();

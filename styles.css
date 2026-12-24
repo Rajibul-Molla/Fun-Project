@@ -655,33 +655,6 @@ input[type="range"]::-moz-range-thumb {
   object-fit: contain;
   display: block;
   box-shadow: 0 0 28px rgba(0, 0, 0, 0.9);
-  cursor: none;
-}
-
-#asciiCanvas.mag-disabled {
-  cursor: default;
-}
-
-.magnifier-lens {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 2cm;
-  height: 2cm;
-  margin-left: -1cm;
-  margin-top: -1cm;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent);
-  box-shadow: 0 0 12px var(--accent-glow), inset 0 0 10px rgba(0, 0, 0, 0.65);
-  pointer-events: none;
-  will-change: transform;
-  contain: strict;
-  z-index: 6;
-  background: #000;
-}
-
-.magnifier-lens.hidden {
-  display: none;
 }
 
 /* Export Progress Overlay */
