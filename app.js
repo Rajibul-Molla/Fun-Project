@@ -555,7 +555,8 @@
       try {
         const blob = new Blob([workerCode], { type: "application/javascript" });
         const url = URL.createObjectURL(blob);
-        state.eyeWorker = new Worker(url, { type: "module" });
+        // Classic worker (not module) so MediaPipe's internal importScripts() succeeds off-main-thread
+        state.eyeWorker = new Worker(url);
         URL.revokeObjectURL(url);
       } catch (_) {
         state.eyeWorkerBroken = true;
@@ -1465,22 +1466,11 @@
     const pal = THEME_PALETTES[state.theme];
     const { winW, winH, introDuration, particles, glyphAtlas, fxMode, colorMode } = state;
 
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, winW, winH);
-
     const rawT = introDuration > 0 ? elapsed / introDuration : 1.0;
     const inIntro = rawT < 1.0;
     const postTime = Math.max(0, elapsed - introDuration);
 
     const useRgb = colorMode === "rgb";
-    if (useRgb) {
-      ctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
-      ctx.textBaseline = "top";
-    }
-
-    const cx = winW / 2;
-    const cy = winH / 2;
-    const maxR = Math.hypot(cx, cy);
     const glitchActive = fxMode === "glitch" && (inIntro || Math.sin(postTime * 9) > 0.94);
 
     // Subtle traveling phosphor sweep band during hold phase
@@ -1496,12 +1486,11 @@
 
     ctx.imageSmoothingEnabled = false;
 
-    // Fast cached path for locked still images (baked CRT + row-bounded sweep + sparse shimmer)
+    // Ultra-fast LOCKED path: 1 cached canvas (no 12x VRAM bloat), direct eye-only blink overlay, 1-draw-call sweep
     if (!inIntro && state.mediaType === "image" && !glitchActive) {
       const bIdx = state.enableBlink && state.hasBlinkFrames ? (state.blinkIdxPerEye[0] || 0) : 0;
       const crtOverlay = state.bakeCrt ? getCrtCache(winW, winH) : null;
 
-      // Ensure base open frame (0) is cached first (with CRT baked in -> zero full-screen alpha blend per frame)
       if (!state.lockedFrameCache[0]) {
         const baseCanvas = document.createElement("canvas");
         baseCanvas.width = winW;
@@ -1534,35 +1523,31 @@
         state.lockedFrameCache[0] = baseCanvas;
       }
 
-      // Build blink frame cache incrementally from frame 0 (only redraws ~300 eye glyphs!)
-      let cached = state.lockedFrameCache[bIdx];
-      if (!cached && bIdx > 0) {
-        cached = document.createElement("canvas");
-        cached.width = winW;
-        cached.height = winH;
-        const cctx = cached.getContext("2d", { alpha: false });
-        cctx.imageSmoothingEnabled = false;
-        cctx.drawImage(state.lockedFrameCache[0], 0, 0);
+      // 1 opaque GPU blit of the entire locked frame
+      ctx.drawImage(state.lockedFrameCache[0], 0, 0);
+
+      // During a blink, patch ONLY the ~200 eye glyphs directly onto ctx (zero extra full-screen canvases!)
+      if (bIdx > 0) {
         if (useRgb) {
-          cctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
-          cctx.textBaseline = "top";
+          ctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+          ctx.textBaseline = "top";
         }
         const bList = state.blinkParticles;
         for (let i = 0; i < bList.length; i++) {
           const p = bList[i];
           const ix = p.tx | 0;
           const iy = p.ty | 0;
-          cctx.fillStyle = pal.bg;
-          cctx.fillRect(ix, iy, CELL_W, CELL_H);
+          ctx.fillStyle = pal.bg;
+          ctx.fillRect(ix, iy, CELL_W, CELL_H);
           const lv = p.blinkLevels[bIdx];
           const ch = p.blinkChars[bIdx];
           if (lv > 0 && ch !== " ") {
             if (useRgb) {
-              cctx.fillStyle = p.blinkRgb[bIdx];
-              cctx.fillText(ch, ix, iy);
+              ctx.fillStyle = p.blinkRgb[bIdx];
+              ctx.fillText(ch, ix, iy);
             } else if (atlasHasGlyph && atlasHasGlyph[lv]) {
               const gp = atlasGlyphPad[lv];
-              cctx.drawImage(
+              ctx.drawImage(
                 atlasSheet,
                 atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
                 ix - gp, iy - gp, atlasDrawW[lv], atlasDrawH[lv]
@@ -1570,56 +1555,36 @@
             }
           }
           if (crtOverlay) {
-            cctx.drawImage(crtOverlay, ix, iy, CELL_W, CELL_H, ix, iy, CELL_W, CELL_H);
+            ctx.drawImage(crtOverlay, ix, iy, CELL_W, CELL_H, ix, iy, CELL_W, CELL_H);
           }
         }
-        state.lockedFrameCache[bIdx] = cached;
       }
 
-      ctx.drawImage(cached || state.lockedFrameCache[0], 0, 0);
-
-      // Row-bounded CRT sweep highlight (~4 rows) + lightweight strided phosphor shimmer
+      // 1-draw-call subtle phosphor sweep band + ultra-lightweight shimmer (~20 glyphs/frame)
       if (!useRgb && atlasHasGlyph) {
-        ctx.fillStyle = pal.bg;
         const sweepBand = 38 * RENDER_SCALE;
-        const invSweepBand = 1 / sweepBand;
-
-        if (state.rowStart && state.rowEnd) {
-          const r0 = Math.max(0, Math.floor((sweepY - sweepBand) / CELL_H));
-          const r1 = Math.min(state.rows - 1, Math.ceil((sweepY + sweepBand) / CELL_H));
-          for (let r = r0; r <= r1; r++) {
-            const start = state.rowStart[r];
-            const end = state.rowEnd[r];
-            for (let i = start; i < end; i++) {
-              const p = particles[i];
-              const baseLevel = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
-              if (baseLevel <= 6) continue;
-              const distSweep = Math.abs(p.ty - sweepY);
-              if (distSweep >= sweepBand) continue;
-              const lv = Math.min(NUM_LEVELS - 1, baseLevel + Math.round((1 - distSweep * invSweepBand) * 5));
-              if (lv !== baseLevel && atlasHasGlyph[lv]) {
-                const ix = p.tx | 0;
-                const iy = p.ty | 0;
-                const gp = atlasGlyphPad[lv];
-                ctx.fillRect(ix, iy, CELL_W, CELL_H);
-                ctx.drawImage(
-                  atlasSheet,
-                  atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
-                  ix - gp, iy - gp, atlasDrawW[lv], atlasDrawH[lv]
-                );
-              }
-            }
-          }
+        const yTop = sweepY - sweepBand;
+        const yBot = sweepY + sweepBand;
+        if (yBot > 0 && yTop < winH) {
+          const grad = ctx.createLinearGradient(0, yTop, 0, yBot);
+          grad.addColorStop(0, "rgba(0,0,0,0)");
+          grad.addColorStop(0.5, `rgba(${pal.r},${pal.g},${pal.b},0.07)`);
+          grad.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.save();
+          ctx.globalCompositeOperation = "screen";
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, Math.max(0, yTop), winW, Math.min(winH, yBot) - Math.max(0, yTop));
+          ctx.restore();
         }
 
-        // Sparse strided phosphor shimmer (~1/19 of particles checked per frame)
-        const stride = 19;
-        const offset = ((postTime * 24) | 0) % stride;
+        const stride = 67;
+        const offset = ((postTime * 20) | 0) % stride;
+        ctx.fillStyle = pal.bg;
         for (let i = offset; i < particles.length; i += stride) {
           const p = particles[i];
           const baseLevel = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
           if (baseLevel <= 4) continue;
-          if (Math.sin(postTime * 2.6 + p.phase) > 0.85) {
+          if (Math.sin(postTime * 2.6 + p.phase) > 0.88) {
             const lv = Math.min(NUM_LEVELS - 1, baseLevel + 4);
             if (lv !== baseLevel && atlasHasGlyph[lv]) {
               const ix = p.tx | 0;
@@ -1638,6 +1603,16 @@
 
       return;
     }
+
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, winW, winH);
+    if (useRgb) {
+      ctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+      ctx.textBaseline = "top";
+    }
+    const cx = winW / 2;
+    const cy = winH / 2;
+    const maxR = Math.hypot(cx, cy);
 
     const blinkActive = !inIntro && state.enableBlink && state.hasBlinkFrames;
     const blinkIdxPerEye = state.blinkIdxPerEye;
