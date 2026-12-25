@@ -186,6 +186,8 @@
     particles: [],
     blinkParticles: [],
     particleGrid: null,
+    rowStart: null,
+    rowEnd: null,
     baseGridLo: 0,
     baseGridHi: 255,
     imageJobId: 0,
@@ -195,6 +197,8 @@
     detectingEyes: false,
     pickingEyes: false,
     pickedEyePoints: [],
+    eyeWorker: null,
+    eyeWorkerBroken: false,
     faceLandmarkerPromise: null,
     blinkTimer: 1.0,
     blinkIdxPerEye: [0, 0],
@@ -245,7 +249,7 @@
     }[c]));
   }
 
-  // --- Pre-rendered 64-Level Single-Sheet Glyph Atlas with Phosphor Bloom ---
+  // --- Pre-rendered 64-Level Single-Sheet Glyph Atlas with Tight Bounds ---
   function buildGlyphAtlas(themeKey) {
     const pal = THEME_PALETTES[themeKey] || THEME_PALETTES.green;
     const chars = CHARSETS[state.charset] || CHARSETS.standard;
@@ -262,6 +266,11 @@
     gctx.textBaseline = "top";
 
     const hasGlyph = new Uint8Array(NUM_LEVELS);
+    const glyphPad = new Uint8Array(NUM_LEVELS);
+    const srcX = new Int32Array(NUM_LEVELS);
+    const srcY = new Int32Array(NUM_LEVELS);
+    const drawW = new Int32Array(NUM_LEVELS);
+    const drawH = new Int32Array(NUM_LEVELS);
 
     for (let level = 1; level < NUM_LEVELS; level++) {
       const frac = level / (NUM_LEVELS - 1);
@@ -274,8 +283,8 @@
       const g = Math.min(255, Math.round(pal.g * lumFactor));
       const b = Math.min(255, Math.round(pal.b * lumFactor));
 
-      // Bake subtle CRT phosphor bloom onto brighter highlights (zero runtime cost!)
-      if (state.bakeCrt && frac > 0.55) {
+      const hasGlow = state.bakeCrt && frac > 0.55;
+      if (hasGlow) {
         gctx.shadowColor = pal.glow;
         gctx.shadowBlur = Math.round((frac - 0.55) * 14);
       } else {
@@ -286,9 +295,15 @@
       gctx.fillStyle = `rgb(${r},${g},${b})`;
       gctx.fillText(ch, level * tileW + pad, pad);
       hasGlyph[level] = 1;
+      const gp = hasGlow ? pad : 0;
+      glyphPad[level] = gp;
+      srcX[level] = level * tileW + (pad - gp);
+      srcY[level] = pad - gp;
+      drawW[level] = CELL_W + gp * 2;
+      drawH[level] = CELL_H + gp * 2;
     }
 
-    state.glyphAtlas = { sheet, tileW, tileH, pad, hasGlyph };
+    state.glyphAtlas = { sheet, tileW, tileH, pad, hasGlyph, glyphPad, srcX, srcY, drawW, drawH };
   }
 
   // --- Randomized Eye-Blink Scheduler (rotates pattern every 20–45s) ---
@@ -473,47 +488,168 @@
     return [cx, cy, rx, ry];
   }
 
-  async function autoDetectEyesForImage(img, jobId) {
-    state.detectingEyes = true;
-    updateBlinkPatternTag(true);
-    log("AUTO-DETECTING EYES ON UPLOADED PHOTO...", "info");
-
-    // Wait until intro finishes so MediaPipe WASM/WebGL init never stutters the 60 FPS intro
-    while (state.elapsed < state.introDuration && state.imageJobId === jobId && state.loadedImage === img) {
-      await new Promise((r) => setTimeout(r, 120));
+  // --- Off-Main-Thread Web Worker for MediaPipe Eye Detection (Zero UI Freeze) ---
+  function getEyeDetectionWorker() {
+    if (state.eyeWorkerBroken || typeof Worker === "undefined") return null;
+    if (!state.eyeWorker) {
+      const workerCode = `
+        const RIGHT_IDX = [33,133,159,145,160,144,158,153,157,154,173,246];
+        const LEFT_IDX = [362,263,386,374,385,380,387,373,388,390,466,398];
+        let landmarkerPromise = null;
+        function getLandmarker() {
+          if (!landmarkerPromise) {
+            landmarkerPromise = (async () => {
+              const mod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+              const fileset = await mod.FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+              );
+              return await mod.FaceLandmarker.createFromOptions(fileset, {
+                baseOptions: {
+                  modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+                  delegate: "CPU"
+                },
+                runningMode: "IMAGE",
+                numFaces: 1
+              });
+            })();
+          }
+          return landmarkerPromise;
+        }
+        function box(lms, idxs) {
+          let minX = 1, maxX = 0, minY = 1, maxY = 0;
+          for (let i = 0; i < idxs.length; i++) {
+            const lm = lms[idxs[i]];
+            if (!lm) continue;
+            if (lm.x < minX) minX = lm.x;
+            if (lm.x > maxX) maxX = lm.x;
+            if (lm.y < minY) minY = lm.y;
+            if (lm.y > maxY) maxY = lm.y;
+          }
+          const w = Math.max(0.01, maxX - minX);
+          const h = Math.max(0.008, maxY - minY);
+          return [
+            (minX + maxX) * 0.5,
+            (minY + maxY) * 0.5,
+            Math.max(0.02, w * 0.58),
+            Math.max(0.015, Math.max(h * 0.72, w * 0.34))
+          ];
+        }
+        self.onmessage = async (ev) => {
+          const { jobId, buffer, width, height } = ev.data;
+          try {
+            const lm = await getLandmarker();
+            const imgData = new ImageData(new Uint8ClampedArray(buffer), width, height);
+            const res = lm.detect(imgData);
+            const lms = res?.faceLandmarks?.[0];
+            if (!lms || lms.length < 400) {
+              self.postMessage({ jobId, eyes: null });
+              return;
+            }
+            self.postMessage({ jobId, eyes: [box(lms, RIGHT_IDX), box(lms, LEFT_IDX)] });
+          } catch (err) {
+            landmarkerPromise = null;
+            self.postMessage({ jobId, error: String(err && err.message || err) });
+          }
+        };
+      `;
+      try {
+        const blob = new Blob([workerCode], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        state.eyeWorker = new Worker(url, { type: "module" });
+        URL.revokeObjectURL(url);
+      } catch (_) {
+        state.eyeWorkerBroken = true;
+        return null;
+      }
     }
-    if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+    return state.eyeWorker;
+  }
 
-    try {
-      const landmarker = await getFaceLandmarker();
-      if (state.imageJobId !== jobId || state.loadedImage !== img) return;
-
-      // Downscale to <=384px so MediaPipe detection runs in ~15ms instead of stalling on multi-MP photos
-      const maxDim = 384;
+  function detectEyesInWorker(img, jobId) {
+    return new Promise((resolve, reject) => {
+      const worker = getEyeDetectionWorker();
+      if (!worker) {
+        reject(new Error("worker_unavailable"));
+        return;
+      }
+      const maxDim = 320;
       const detScale = Math.min(1.0, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
       const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
       const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
       const detCanvas = document.createElement("canvas");
       detCanvas.width = detW;
       detCanvas.height = detH;
-      const detCtx = detCanvas.getContext("2d");
+      const detCtx = detCanvas.getContext("2d", { willReadFrequently: true });
       detCtx.drawImage(img, 0, 0, detW, detH);
+      const imgData = detCtx.getImageData(0, 0, detW, detH);
 
-      await new Promise((r) => requestAnimationFrame(r));
+      const onMsg = (ev) => {
+        if (!ev.data || ev.data.jobId !== jobId) return;
+        cleanup();
+        if (ev.data.error) reject(new Error(ev.data.error));
+        else resolve(ev.data.eyes || null);
+      };
+      const onErr = (err) => {
+        cleanup();
+        state.eyeWorkerBroken = true;
+        try { worker.terminate(); } catch (_) { }
+        state.eyeWorker = null;
+        reject(err);
+      };
+      const cleanup = () => {
+        worker.removeEventListener("message", onMsg);
+        worker.removeEventListener("error", onErr);
+      };
+      worker.addEventListener("message", onMsg);
+      worker.addEventListener("error", onErr);
+      worker.postMessage({ jobId, buffer: imgData.data.buffer, width: detW, height: detH }, [imgData.data.buffer]);
+    });
+  }
+
+  async function autoDetectEyesForImage(img, jobId) {
+    state.detectingEyes = true;
+    updateBlinkPatternTag(true);
+    log("AUTO-DETECTING EYES ON UPLOADED PHOTO...", "info");
+
+    try {
+      // Primary path: run MediaPipe completely off the main thread in a Web Worker
+      let eyes = null;
+      try {
+        eyes = await detectEyesInWorker(img, jobId);
+      } catch (_) {
+        // Fallback path: wait for intro to finish before running on main thread
+        while (state.elapsed < state.introDuration && state.imageJobId === jobId && state.loadedImage === img) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+        const landmarker = await getFaceLandmarker();
+        if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+        const detScale = Math.min(1.0, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+        const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
+        const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
+        const detCanvas = document.createElement("canvas");
+        detCanvas.width = detW;
+        detCanvas.height = detH;
+        detCanvas.getContext("2d").drawImage(img, 0, 0, detW, detH);
+        const result = landmarker.detect(detCanvas);
+        const landmarks = result?.faceLandmarks?.[0];
+        if (landmarks && landmarks.length >= 400) {
+          eyes = [
+            extractEyeBoxFromLandmarks(landmarks, MP_RIGHT_EYE_IDX),
+            extractEyeBoxFromLandmarks(landmarks, MP_LEFT_EYE_IDX),
+          ];
+        }
+      }
+
       if (state.imageJobId !== jobId || state.loadedImage !== img) return;
-
-      const result = landmarker.detect(detCanvas);
-      const landmarks = result?.faceLandmarks?.[0];
-      if (!landmarks || landmarks.length < 400) {
+      if (!eyes) {
         state.detectingEyes = false;
         updateBlinkPatternTag(true);
         log("NO FACE AUTO-DETECTED. Click 'SET EYES' to tap both eyes manually.", "warn");
         return;
       }
 
-      const eyeA = extractEyeBoxFromLandmarks(landmarks, MP_RIGHT_EYE_IDX);
-      const eyeB = extractEyeBoxFromLandmarks(landmarks, MP_LEFT_EYE_IDX);
-      state.customEyes = [eyeA, eyeB];
+      state.customEyes = eyes;
       state.detectingEyes = false;
       log("EYES AUTO-DETECTED (2) -> SYNTHESIZING BLINK FRAMES...", "ok");
       synthesizeBlinkFramesAsync(img, state.customEyes, jobId);
@@ -543,8 +679,8 @@
     return arr.length & 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) * 0.5;
   }
 
-  function applyEyeBlinkToRgba(baseData, w, h, eyes, closure) {
-    const out = new Uint8ClampedArray(baseData);
+  function applyEyeBlinkToRgba(baseData, w, h, eyes, closure, outBuf) {
+    const out = outBuf || new Uint8ClampedArray(baseData);
     if (closure <= 1e-4 || !eyes || !eyes.length) return out;
 
     for (let e = 0; e < eyes.length; e++) {
@@ -558,6 +694,15 @@
       const x1 = Math.min(w, Math.floor(cx + rx + 3));
       const y0 = Math.max(0, Math.floor(cy - ry * 1.3 - 2));
       const y1 = Math.min(h, Math.floor(cy + ry * 1.1 + 3));
+
+      // Restore only this eye's ROI from baseData when reusing outBuf
+      if (outBuf) {
+        for (let ry2 = y0; ry2 < y1; ry2++) {
+          const rowStartByte = (ry2 * w + x0) * 4;
+          const rowEndByte = (ry2 * w + x1) * 4;
+          out.set(baseData.subarray(rowStartByte, rowEndByte), rowStartByte);
+        }
+      }
 
       // Estimate natural eyelid skin tone right above the upper lid crease
       const skinY0 = Math.max(0, Math.floor(cy - ry * 1.45));
@@ -703,7 +848,7 @@
     const rows = state.rows;
     if (!cols || !rows || !state.particleGrid) return;
 
-    const workScale = Math.min(1.0, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+    const workScale = Math.min(1.0, 384 / Math.max(img.naturalWidth, img.naturalHeight));
     const workW = Math.max(cols, Math.round(img.naturalWidth * workScale));
     const workH = Math.max(rows, Math.round(img.naturalHeight * workScale));
 
@@ -713,6 +858,8 @@
     const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
     wctx.drawImage(img, 0, 0, workW, workH);
     const baseWorkData = wctx.getImageData(0, 0, workW, workH).data;
+    const reusableBuf = new Uint8ClampedArray(baseWorkData);
+    const reusableImgData = new ImageData(reusableBuf, workW, workH);
 
     const off = document.createElement("canvas");
     off.width = cols;
@@ -722,16 +869,16 @@
     octx.imageSmoothingQuality = "high";
 
     const blinkGrids = new Array(BLINK_STEPS);
-    // Process 2 blink steps per animation frame so the display stays at 60 FPS
+    // Process 1 blink step per animation frame (~1ms/frame) so the display stays locked at 60 FPS
     for (let step = 1; step < BLINK_STEPS; step++) {
       if (state.imageJobId !== jobId || state.loadedImage !== img) return;
       const closure = step / (BLINK_STEPS - 1);
-      const blinkedRgba = applyEyeBlinkToRgba(baseWorkData, workW, workH, eyes, closure);
-      wctx.putImageData(new ImageData(blinkedRgba, workW, workH), 0, 0);
+      applyEyeBlinkToRgba(baseWorkData, workW, workH, eyes, closure, reusableBuf);
+      wctx.putImageData(reusableImgData, 0, 0);
       octx.drawImage(workCanvas, 0, 0, cols, rows);
       blinkGrids[step] = enhanceAndSharpenGrid(octx.getImageData(0, 0, cols, rows).data, cols, rows);
 
-      if (step % 2 === 0 && step < BLINK_STEPS - 1) {
+      if (step < BLINK_STEPS - 1) {
         await new Promise((r) => requestAnimationFrame(r));
       }
     }
@@ -844,8 +991,10 @@
             sy: Math.random() * state.winH,
             swirlCos: Math.cos(angle) * radius,
             swirlSin: Math.sin(angle) * radius,
-            delay: Math.random() * 0.25,
-            matrixDelay: (x / Math.max(1, cols)) * 0.18 + Math.random() * 0.28,
+            delay: 0,
+            invDelay: 1,
+            matrixDelay: 0,
+            invMatrixDelay: 1,
             rowFrac: y / Math.max(1, rows),
             phase: Math.random() * Math.PI * 2,
           };
@@ -919,6 +1068,8 @@
     const particles = [];
     const particleGrid = new Int32Array(total);
     particleGrid.fill(-1);
+    const rowStart = new Int32Array(rows);
+    const rowEnd = new Int32Array(rows);
     const maxLevel = NUM_LEVELS - 1;
     const chars = CHARSETS[state.charset] || CHARSETS.standard;
     const numChars = chars.length - 1;
@@ -935,6 +1086,7 @@
     };
 
     for (let y = 0; y < rows; y++) {
+      rowStart[y] = particles.length;
       for (let x = 0; x < cols; x++) {
         const idx = y * cols + x;
         const level = toLevel(sharp[idx]);
@@ -975,16 +1127,21 @@
           swirlCos: 0,
           swirlSin: 0,
           delay: 0,
+          invDelay: 1,
           matrixDelay: 0,
+          invMatrixDelay: 1,
           rowFrac: y / Math.max(1, rows),
           phase: Math.random() * Math.PI * 2,
         });
       }
+      rowEnd[y] = particles.length;
     }
 
     state.particles = particles;
     state.blinkParticles = [];
     state.particleGrid = particleGrid;
+    state.rowStart = rowStart;
+    state.rowEnd = rowEnd;
     state.hasBlinkFrames = false;
     invalidateFrameCache();
     randomizeParticles();
@@ -1246,7 +1403,9 @@
       p.swirlCos = Math.cos(angle) * radius;
       p.swirlSin = Math.sin(angle) * radius;
       p.delay = Math.random() * 0.25;
+      p.invDelay = 1.0 / (1.0 - p.delay);
       p.matrixDelay = (p.col / Math.max(1, state.cols)) * 0.18 + Math.random() * 0.28;
+      p.invMatrixDelay = 1.0 / (1.0 - p.matrixDelay);
     }
   }
 
@@ -1328,21 +1487,27 @@
     const sweepY = ((postTime * 0.35) % 1.4 - 0.2) * winH;
 
     const atlasSheet = glyphAtlas ? glyphAtlas.sheet : null;
-    const atlasTileW = glyphAtlas ? glyphAtlas.tileW : 0;
-    const atlasTileH = glyphAtlas ? glyphAtlas.tileH : 0;
-    const atlasPad = glyphAtlas ? glyphAtlas.pad : 0;
     const atlasHasGlyph = glyphAtlas ? glyphAtlas.hasGlyph : null;
+    const atlasGlyphPad = glyphAtlas ? glyphAtlas.glyphPad : null;
+    const atlasSrcX = glyphAtlas ? glyphAtlas.srcX : null;
+    const atlasSrcY = glyphAtlas ? glyphAtlas.srcY : null;
+    const atlasDrawW = glyphAtlas ? glyphAtlas.drawW : null;
+    const atlasDrawH = glyphAtlas ? glyphAtlas.drawH : null;
 
-    // Fast cached path for locked still images (preserves shimmer + CRT sweep + glitch identically)
+    ctx.imageSmoothingEnabled = false;
+
+    // Fast cached path for locked still images (baked CRT + row-bounded sweep + sparse shimmer)
     if (!inIntro && state.mediaType === "image" && !glitchActive) {
       const bIdx = state.enableBlink && state.hasBlinkFrames ? (state.blinkIdxPerEye[0] || 0) : 0;
+      const crtOverlay = state.bakeCrt ? getCrtCache(winW, winH) : null;
 
-      // Ensure base open frame (0) is cached first
+      // Ensure base open frame (0) is cached first (with CRT baked in -> zero full-screen alpha blend per frame)
       if (!state.lockedFrameCache[0]) {
         const baseCanvas = document.createElement("canvas");
         baseCanvas.width = winW;
         baseCanvas.height = winH;
         const cctx = baseCanvas.getContext("2d", { alpha: false });
+        cctx.imageSmoothingEnabled = false;
         cctx.fillStyle = pal.bg;
         cctx.fillRect(0, 0, winW, winH);
         if (useRgb) {
@@ -1351,18 +1516,21 @@
         }
         for (let i = 0; i < particles.length; i++) {
           const p = particles[i];
-          if (p.level <= 0 || p.ch === " ") continue;
+          const lv = p.level;
+          if (lv <= 0 || p.ch === " ") continue;
           if (useRgb) {
             cctx.fillStyle = p.rgbStr;
             cctx.fillText(p.ch, p.tx | 0, p.ty | 0);
-          } else if (atlasHasGlyph && atlasHasGlyph[p.level]) {
+          } else if (atlasHasGlyph && atlasHasGlyph[lv]) {
+            const gp = atlasGlyphPad[lv];
             cctx.drawImage(
               atlasSheet,
-              p.level * atlasTileW, 0, atlasTileW, atlasTileH,
-              (p.tx | 0) - atlasPad, (p.ty | 0) - atlasPad, atlasTileW, atlasTileH
+              atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
+              (p.tx | 0) - gp, (p.ty | 0) - gp, atlasDrawW[lv], atlasDrawH[lv]
             );
           }
         }
+        if (crtOverlay) cctx.drawImage(crtOverlay, 0, 0);
         state.lockedFrameCache[0] = baseCanvas;
       }
 
@@ -1373,6 +1541,7 @@
         cached.width = winW;
         cached.height = winH;
         const cctx = cached.getContext("2d", { alpha: false });
+        cctx.imageSmoothingEnabled = false;
         cctx.drawImage(state.lockedFrameCache[0], 0, 0);
         if (useRgb) {
           cctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
@@ -1385,18 +1554,23 @@
           const iy = p.ty | 0;
           cctx.fillStyle = pal.bg;
           cctx.fillRect(ix, iy, CELL_W, CELL_H);
-          const level = p.blinkLevels[bIdx];
+          const lv = p.blinkLevels[bIdx];
           const ch = p.blinkChars[bIdx];
-          if (level <= 0 || ch === " ") continue;
-          if (useRgb) {
-            cctx.fillStyle = p.blinkRgb[bIdx];
-            cctx.fillText(ch, ix, iy);
-          } else if (atlasHasGlyph && atlasHasGlyph[level]) {
-            cctx.drawImage(
-              atlasSheet,
-              level * atlasTileW, 0, atlasTileW, atlasTileH,
-              ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
-            );
+          if (lv > 0 && ch !== " ") {
+            if (useRgb) {
+              cctx.fillStyle = p.blinkRgb[bIdx];
+              cctx.fillText(ch, ix, iy);
+            } else if (atlasHasGlyph && atlasHasGlyph[lv]) {
+              const gp = atlasGlyphPad[lv];
+              cctx.drawImage(
+                atlasSheet,
+                atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
+                ix - gp, iy - gp, atlasDrawW[lv], atlasDrawH[lv]
+              );
+            }
+          }
+          if (crtOverlay) {
+            cctx.drawImage(crtOverlay, ix, iy, CELL_W, CELL_H, ix, iy, CELL_W, CELL_H);
           }
         }
         state.lockedFrameCache[bIdx] = cached;
@@ -1404,39 +1578,64 @@
 
       ctx.drawImage(cached || state.lockedFrameCache[0], 0, 0);
 
-      // Draw only the small subset of shimmering / sweep-highlighted glyphs in phosphor mode
+      // Row-bounded CRT sweep highlight (~4 rows) + lightweight strided phosphor shimmer
       if (!useRgb && atlasHasGlyph) {
+        ctx.fillStyle = pal.bg;
         const sweepBand = 38 * RENDER_SCALE;
         const invSweepBand = 1 / sweepBand;
-        ctx.fillStyle = pal.bg;
-        for (let i = 0; i < particles.length; i++) {
+
+        if (state.rowStart && state.rowEnd) {
+          const r0 = Math.max(0, Math.floor((sweepY - sweepBand) / CELL_H));
+          const r1 = Math.min(state.rows - 1, Math.ceil((sweepY + sweepBand) / CELL_H));
+          for (let r = r0; r <= r1; r++) {
+            const start = state.rowStart[r];
+            const end = state.rowEnd[r];
+            for (let i = start; i < end; i++) {
+              const p = particles[i];
+              const baseLevel = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
+              if (baseLevel <= 6) continue;
+              const distSweep = Math.abs(p.ty - sweepY);
+              if (distSweep >= sweepBand) continue;
+              const lv = Math.min(NUM_LEVELS - 1, baseLevel + Math.round((1 - distSweep * invSweepBand) * 5));
+              if (lv !== baseLevel && atlasHasGlyph[lv]) {
+                const ix = p.tx | 0;
+                const iy = p.ty | 0;
+                const gp = atlasGlyphPad[lv];
+                ctx.fillRect(ix, iy, CELL_W, CELL_H);
+                ctx.drawImage(
+                  atlasSheet,
+                  atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
+                  ix - gp, iy - gp, atlasDrawW[lv], atlasDrawH[lv]
+                );
+              }
+            }
+          }
+        }
+
+        // Sparse strided phosphor shimmer (~1/19 of particles checked per frame)
+        const stride = 19;
+        const offset = ((postTime * 24) | 0) % stride;
+        for (let i = offset; i < particles.length; i += stride) {
           const p = particles[i];
           const baseLevel = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
           if (baseLevel <= 4) continue;
-          let level = baseLevel;
-          const distSweep = Math.abs(p.ty - sweepY);
-          if (distSweep < sweepBand && level > 6) {
-            level = Math.min(NUM_LEVELS - 1, level + Math.round((1 - distSweep * invSweepBand) * 5));
-          }
-          if (Math.sin(postTime * 2.6 + p.phase) > 0.92) {
-            level = Math.min(NUM_LEVELS - 1, level + 4);
-          }
-          if (level !== baseLevel && atlasHasGlyph[level]) {
-            const ix = p.tx | 0;
-            const iy = p.ty | 0;
-            ctx.fillRect(ix, iy, CELL_W, CELL_H);
-            ctx.drawImage(
-              atlasSheet,
-              level * atlasTileW, 0, atlasTileW, atlasTileH,
-              ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
-            );
+          if (Math.sin(postTime * 2.6 + p.phase) > 0.85) {
+            const lv = Math.min(NUM_LEVELS - 1, baseLevel + 4);
+            if (lv !== baseLevel && atlasHasGlyph[lv]) {
+              const ix = p.tx | 0;
+              const iy = p.ty | 0;
+              const gp = atlasGlyphPad[lv];
+              ctx.fillRect(ix, iy, CELL_W, CELL_H);
+              ctx.drawImage(
+                atlasSheet,
+                atlasSrcX[lv], atlasSrcY[lv], atlasDrawW[lv], atlasDrawH[lv],
+                ix - gp, iy - gp, atlasDrawW[lv], atlasDrawH[lv]
+              );
+            }
           }
         }
       }
 
-      if (state.bakeCrt) {
-        drawCrtEffects(winW, winH);
-      }
       return;
     }
 
@@ -1456,29 +1655,35 @@
 
       if (inIntro) {
         if (fxMode === "swirl") {
-          const t = Math.max(0, Math.min(1, (rawT - p.delay) / (1.0 - p.delay)));
-          const ease = 1.0 - Math.pow(1.0 - t, 3);
-          const swirlFactor = Math.sin(t * Math.PI) * (1.0 - ease);
+          let t = (rawT - p.delay) * p.invDelay;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const u = 1.0 - t;
+          const invEase = u * u * u;
+          const ease = 1.0 - invEase;
+          const swirlFactor = 4.0 * t * u * invEase;
           curX = p.sx + (p.tx - p.sx) * ease + p.swirlCos * swirlFactor;
           curY = p.sy + (p.ty - p.sy) * ease + p.swirlSin * swirlFactor;
         } else if (fxMode === "vortex") {
-          const t = Math.max(0, Math.min(1, (rawT - p.delay * 0.8) / (1.0 - p.delay * 0.8)));
-          const ease = 1.0 - Math.pow(1.0 - t, 3);
-          const inv = 1.0 - ease;
+          let t = (rawT - p.delay * 0.8) / (1.0 - p.delay * 0.8);
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const u = 1.0 - t;
+          const inv = u * u * u;
+          const ease = 1.0 - inv;
           const spin = inv * Math.PI * 2.4;
           const rad = p.distNorm * maxR + inv * maxR * 0.65;
           const ang = p.angleFromCenter + spin;
-          curX = cx + Math.cos(ang) * rad;
-          curY = cy + Math.sin(ang) * rad;
-          // Blend cleanly to exact target at end
-          curX = curX * inv + p.tx * ease;
-          curY = curY * inv + p.ty * ease;
+          curX = (cx + Math.cos(ang) * rad) * inv + p.tx * ease;
+          curY = (cy + Math.sin(ang) * rad) * inv + p.ty * ease;
         } else if (fxMode === "matrix") {
-          const t = Math.max(0, Math.min(1, (rawT - p.matrixDelay) / (1.0 - p.matrixDelay)));
-          const ease = 1.0 - Math.pow(1.0 - t, 3);
+          let t = (rawT - p.matrixDelay) * p.invMatrixDelay;
+          if (t < 0.02) continue;
+          if (t > 1) t = 1;
+          const u = 1.0 - t;
+          const ease = 1.0 - u * u * u;
           const startY = -CELL_H * 6 - (p.row % 15) * CELL_H;
           curY = startY + (p.ty - startY) * ease;
-          if (t < 0.02) continue;
         } else if (fxMode === "glitch") {
           const revealLine = rawT * 1.15;
           if (p.rowFrac > revealLine) continue;
@@ -1489,7 +1694,7 @@
         } else if (fxMode === "wave") {
           const waveFront = rawT * 1.28;
           if (p.distNorm > waveFront) continue;
-          const d = Math.min(1, (waveFront - p.distNorm) / 0.25);
+          const d = Math.min(1, (waveFront - p.distNorm) * 4.0);
           const ripple = Math.sin((1 - d) * Math.PI * 2) * (1 - d) * 18 * RENDER_SCALE;
           curX = p.tx + Math.cos(p.angleFromCenter) * ripple;
           curY = p.ty + Math.sin(p.angleFromCenter) * ripple;
@@ -1517,10 +1722,11 @@
         ctx.fillStyle = rgbStr;
         ctx.fillText(ch, ix, iy);
       } else if (atlasHasGlyph && atlasHasGlyph[level]) {
+        const gp = atlasGlyphPad[level];
         ctx.drawImage(
           atlasSheet,
-          level * atlasTileW, 0, atlasTileW, atlasTileH,
-          ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
+          atlasSrcX[level], atlasSrcY[level], atlasDrawW[level], atlasDrawH[level],
+          ix - gp, iy - gp, atlasDrawW[level], atlasDrawH[level]
         );
       }
     }
@@ -1537,7 +1743,7 @@
     }
   }
 
-  function drawCrtEffects(w, h) {
+  function getCrtCache(w, h) {
     if (!state.crtCache || state.crtCacheW !== w || state.crtCacheH !== h) {
       const c = document.createElement("canvas");
       c.width = w;
@@ -1565,7 +1771,11 @@
       state.crtCacheW = w;
       state.crtCacheH = h;
     }
-    ctx.drawImage(state.crtCache, 0, 0);
+    return state.crtCache;
+  }
+
+  function drawCrtEffects(w, h) {
+    ctx.drawImage(getCrtCache(w, h), 0, 0);
   }
 
   // --- Main Animation Loop ---
