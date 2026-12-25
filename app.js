@@ -134,6 +134,7 @@
   const eyeBlinkCheck = document.getElementById("eyeBlinkCheck");
   const blinkSpeedRange = document.getElementById("blinkSpeedRange");
   const blinkSpeedVal = document.getElementById("blinkSpeedVal");
+  const setEyesBtn = document.getElementById("setEyesBtn");
   const blinkNowBtn = document.getElementById("blinkNowBtn");
   const blinkPatternTag = document.getElementById("blinkPatternTag");
 
@@ -184,6 +185,11 @@
     particles: [],
     glyphAtlas: [],
     hasBlinkFrames: false,
+    customEyes: null,
+    detectingEyes: false,
+    pickingEyes: false,
+    pickedEyePoints: [],
+    faceLandmarkerPromise: null,
     blinkTimer: 1.0,
     blinkIdxPerEye: [0, 0],
     blinkRegimeElapsed: 0,
@@ -292,6 +298,16 @@
 
   function updateBlinkPatternTag(force = false) {
     if (!blinkPatternTag) return;
+    if (state.pickingEyes) {
+      blinkPatternTag.textContent = `TAP EYE ${state.pickedEyePoints.length + 1}/2`;
+      state.blinkLastDisplayedSec = -3;
+      return;
+    }
+    if (state.detectingEyes) {
+      blinkPatternTag.textContent = "DETECTING...";
+      state.blinkLastDisplayedSec = -4;
+      return;
+    }
     if (!hasMedia()) {
       blinkPatternTag.textContent = "AUTO · 5–10s";
       state.blinkLastDisplayedSec = -1;
@@ -303,7 +319,7 @@
       return;
     }
     if (!state.hasBlinkFrames) {
-      blinkPatternTag.textContent = "NO PRESET";
+      blinkPatternTag.textContent = "SET EYES";
       state.blinkLastDisplayedSec = -1;
       return;
     }
@@ -393,6 +409,98 @@
       c = (1.0 - p) * (1.0 - p);
     }
     return c * b.maxClosure;
+  }
+
+  // --- Automatic Client-Side Eye Detection (MediaPipe Face Landmarker, lazy-loaded) ---
+  const MP_RIGHT_EYE_IDX = [33, 133, 159, 145, 160, 144, 158, 153, 157, 154, 173, 246];
+  const MP_LEFT_EYE_IDX = [362, 263, 386, 374, 385, 380, 387, 373, 388, 390, 466, 398];
+
+  async function getFaceLandmarker() {
+    if (!state.faceLandmarkerPromise) {
+      state.faceLandmarkerPromise = (async () => {
+        const visionMod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+        const { FilesetResolver, FaceLandmarker } = visionMod;
+        const fileset = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+        const modelPath =
+          "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+        try {
+          return await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: modelPath, delegate: "GPU" },
+            runningMode: "IMAGE",
+            numFaces: 1,
+          });
+        } catch (_) {
+          return await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
+            runningMode: "IMAGE",
+            numFaces: 1,
+          });
+        }
+      })();
+    }
+    return state.faceLandmarkerPromise;
+  }
+
+  function extractEyeBoxFromLandmarks(landmarks, indices) {
+    let minX = 1, maxX = 0, minY = 1, maxY = 0;
+    for (let i = 0; i < indices.length; i++) {
+      const lm = landmarks[indices[i]];
+      if (!lm) continue;
+      if (lm.x < minX) minX = lm.x;
+      if (lm.x > maxX) maxX = lm.x;
+      if (lm.y < minY) minY = lm.y;
+      if (lm.y > maxY) maxY = lm.y;
+    }
+    const w = Math.max(0.01, maxX - minX);
+    const h = Math.max(0.008, maxY - minY);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const rx = Math.max(0.02, w * 0.58);
+    const ry = Math.max(0.015, Math.max(h * 0.72, w * 0.34));
+    return [cx, cy, rx, ry];
+  }
+
+  async function autoDetectEyesForImage(img) {
+    state.detectingEyes = true;
+    updateBlinkPatternTag(true);
+    log("AUTO-DETECTING EYES ON UPLOADED PHOTO...", "info");
+
+    try {
+      const landmarker = await getFaceLandmarker();
+      if (state.loadedImage !== img) return; // User switched media while model loaded
+
+      const result = landmarker.detect(img);
+      const landmarks = result?.faceLandmarks?.[0];
+      if (!landmarks || landmarks.length < 400) {
+        state.detectingEyes = false;
+        updateBlinkPatternTag(true);
+        log("NO FACE AUTO-DETECTED. Click 'SET EYES' to tap both eyes manually.", "warn");
+        return;
+      }
+
+      const eyeA = extractEyeBoxFromLandmarks(landmarks, MP_RIGHT_EYE_IDX);
+      const eyeB = extractEyeBoxFromLandmarks(landmarks, MP_LEFT_EYE_IDX);
+      state.customEyes = [eyeA, eyeB];
+      state.detectingEyes = false;
+      log("EYES AUTO-DETECTED (2) -> SYNTHESIZING BLINK FRAMES...", "ok");
+      processImageToAscii(img, { skipAutoDetect: true, preserveElapsed: true });
+    } catch (err) {
+      state.detectingEyes = false;
+      state.faceLandmarkerPromise = null;
+      updateBlinkPatternTag(true);
+      log("AUTO-DETECT UNAVAILABLE. Click 'SET EYES' to tap both eyes manually.", "warn");
+    }
+  }
+
+  function exitEyePickingMode() {
+    state.pickingEyes = false;
+    state.pickedEyePoints = [];
+    canvas.classList.remove("picking-eyes");
+    setEyesBtn.classList.remove("active");
+    setEyesBtn.textContent = "SET EYES";
+    updateBlinkPatternTag(true);
   }
 
   // --- Eye-Blink Synthesis (ported from ascii_video.py) ---
@@ -557,7 +665,9 @@
   }
 
   // --- Image Processing Pipeline (Local Adaptive Contrast + Unsharp Mask + Percentile Stretch) ---
-  function processImageToAscii(img) {
+  function processImageToAscii(img, opts = {}) {
+    const { skipAutoDetect = false, preserveElapsed = false } = opts;
+    const prevElapsed = state.elapsed;
     const aspect = img.naturalHeight / img.naturalWidth;
     let cols = state.targetCols;
     let rows = Math.max(12, Math.round(aspect * cols * (CELL_W / CELL_H)));
@@ -600,9 +710,9 @@
     let hi = sorted[Math.floor(total * 0.98)];
     if (hi - lo < 1e-4) hi = lo + 1.0;
 
-    // Precompute eye-blink frames if preset matches filename
+    // Precompute eye-blink frames if preset matches filename or custom/auto-detected eyes exist
     const fileKey = (state.imageName || "").split(/[\\/]/).pop().toLowerCase();
-    const eyes = BLINK_PRESETS[fileKey] || null;
+    const eyes = state.customEyes || BLINK_PRESETS[fileKey] || null;
     const blinkGrids = [];
     if (eyes) {
       const workScale = Math.min(1.0, 960 / Math.max(img.naturalWidth, img.naturalHeight));
@@ -735,7 +845,7 @@
     state.hasBlinkFrames = blinkGrids.length > 1;
     invalidateFrameCache();
     randomizeParticles();
-    state.elapsed = 0;
+    state.elapsed = preserveElapsed ? prevElapsed : 0;
     state.paused = false;
 
     updateMetaUI();
@@ -745,6 +855,10 @@
       "ok"
     );
     resetBlinkState(randRange(0.7, 1.4), false);
+
+    if (!eyes && !skipAutoDetect && state.enableBlink) {
+      autoDetectEyesForImage(img);
+    }
   }
 
   // --- Video Processing Pipeline (Intro on Frame 0 + Live 60 FPS ASCII Video Playback) ---
@@ -1343,6 +1457,23 @@
         renderAsciiFrame(state.elapsed);
       }
 
+      // Draw picked eye markers while in SET EYES mode
+      if (state.pickingEyes && state.pickedEyePoints.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#33ff66";
+        ctx.lineWidth = 2 * RENDER_SCALE;
+        for (let i = 0; i < state.pickedEyePoints.length; i++) {
+          const [px, py] = state.pickedEyePoints[i];
+          const cx = px * state.winW;
+          const cy = py * state.winH;
+          const r = 14 * RENDER_SCALE;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       if (!state.isRecording) {
         const phase =
           state.elapsed < state.introDuration
@@ -1508,6 +1639,9 @@
     img.crossOrigin = "anonymous";
     img.onload = () => {
       clearLoadedVideo();
+      exitEyePickingMode();
+      state.customEyes = null;
+      state.detectingEyes = false;
       state.mediaType = "image";
       state.loadedImage = img;
       state.imageName = filename;
@@ -1523,6 +1657,9 @@
 
   function loadVideoFromFile(file) {
     clearLoadedVideo();
+    exitEyePickingMode();
+    state.customEyes = null;
+    state.detectingEyes = false;
     const url = URL.createObjectURL(file);
     const video = document.createElement("video");
     video.muted = true;
@@ -1573,7 +1710,7 @@
     if (state.mediaType === "video" && state.loadedVideo) {
       processVideoToAscii(state.loadedVideo);
     } else if (state.loadedImage) {
-      processImageToAscii(state.loadedImage);
+      processImageToAscii(state.loadedImage, { skipAutoDetect: true });
     }
   }
 
@@ -1615,6 +1752,7 @@
     playPauseBtn.disabled = !enabled;
     snapshotBtn.disabled = !enabled;
     exportVideoBtn.disabled = !enabled;
+    setEyesBtn.disabled = !(enabled && state.mediaType === "image");
     blinkNowBtn.disabled = !(enabled && state.hasBlinkFrames && state.enableBlink);
   }
 
@@ -1871,6 +2009,52 @@
     blinkSpeedVal.textContent = `${state.blinkSpeed.toFixed(2)}x`;
   });
 
+  setEyesBtn.addEventListener("click", () => {
+    if (!state.loadedImage || state.mediaType !== "image" || state.isRecording) return;
+    if (state.pickingEyes) {
+      exitEyePickingMode();
+      log("SET EYES CANCELLED.", "info");
+      return;
+    }
+    state.pickingEyes = true;
+    state.pickedEyePoints = [];
+    canvas.classList.add("picking-eyes");
+    setEyesBtn.classList.add("active");
+    setEyesBtn.textContent = "CANCEL";
+    updateBlinkPatternTag(true);
+    log("SET EYES: Click/tap the LEFT eye, then the RIGHT eye on the canvas.", "warn");
+  });
+
+  canvas.addEventListener("click", (e) => {
+    if (!state.pickingEyes || !state.loadedImage) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height));
+    state.pickedEyePoints.push([nx, ny]);
+
+    if (state.pickedEyePoints.length === 1) {
+      updateBlinkPatternTag(true);
+      log("EYE 1 SET. Now click/tap the SECOND eye...", "info");
+    } else if (state.pickedEyePoints.length >= 2) {
+      const [x1, y1] = state.pickedEyePoints[0];
+      const [x2, y2] = state.pickedEyePoints[1];
+      const ipd = Math.max(0.08, Math.hypot(x2 - x1, y2 - y1));
+      const aspect = state.loadedImage.naturalWidth / Math.max(1, state.loadedImage.naturalHeight);
+      const rx = Math.max(0.025, Math.min(0.22, ipd * 0.25));
+      const ry = Math.max(0.018, Math.min(0.18, rx * aspect * 0.58));
+      state.customEyes = [
+        [x1, y1, rx, ry],
+        [x2, y2, rx, ry],
+      ];
+      state.enableBlink = true;
+      eyeBlinkCheck.checked = true;
+      exitEyePickingMode();
+      log("CUSTOM EYES SET (2) -> SYNTHESIZING BLINK FRAMES...", "ok");
+      processImageToAscii(state.loadedImage, { skipAutoDetect: true, preserveElapsed: true });
+    }
+  });
+
   blinkNowBtn.addEventListener("click", () => {
     if (hasMedia() && state.enableBlink && state.hasBlinkFrames && state.elapsed >= state.introDuration) {
       startRandomBlink(false);
@@ -1950,6 +2134,11 @@
   // Global Keyboard Shortcuts
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") {
+      return;
+    }
+    if (e.key === "Escape" && state.pickingEyes) {
+      exitEyePickingMode();
+      log("SET EYES CANCELLED.", "info");
       return;
     }
     if (e.key === "/") {

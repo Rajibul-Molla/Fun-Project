@@ -583,7 +583,21 @@ input[type="range"]::-moz-range-thumb {
 .blink-panel-footer .mini-btn {
   white-space: nowrap;
   flex-shrink: 0;
-  padding: 3px 7px;
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+.blink-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.mini-btn.active {
+  border-color: var(--accent);
+  color: #050505;
+  background: var(--accent);
 }
 
 .blink-panel-footer .mini-btn:disabled {
@@ -655,6 +669,10 @@ input[type="range"]::-moz-range-thumb {
   object-fit: contain;
   display: block;
   box-shadow: 0 0 28px rgba(0, 0, 0, 0.9);
+}
+
+#asciiCanvas.picking-eyes {
+  cursor: crosshair;
 }
 
 /* Export Progress Overlay */
