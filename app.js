@@ -456,12 +456,16 @@
             baseOptions: { modelAssetPath: modelPath, delegate: "GPU" },
             runningMode: "IMAGE",
             numFaces: 1,
+            minFaceDetectionConfidence: 0.2,
+            minFacePresenceConfidence: 0.2,
           });
         } catch (_) {
           return await FaceLandmarker.createFromOptions(fileset, {
             baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
             runningMode: "IMAGE",
             numFaces: 1,
+            minFaceDetectionConfidence: 0.2,
+            minFacePresenceConfidence: 0.2,
           });
         }
       })();
@@ -483,14 +487,16 @@
     const h = Math.max(0.008, maxY - minY);
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
-    const rx = Math.max(0.02, w * 0.58);
-    const ry = Math.max(0.015, Math.max(h * 0.72, w * 0.34));
+    const rx = Math.max(0.022, w * 0.65);
+    const ry = Math.max(0.018, Math.max(h * 0.85, w * 0.42));
     return [cx, cy, rx, ry];
   }
 
   // --- Off-Main-Thread Web Worker for MediaPipe Eye Detection (Zero UI Freeze) ---
   function getEyeDetectionWorker() {
-    if (state.eyeWorkerBroken || typeof Worker === "undefined") return null;
+    if (state.eyeWorkerBroken || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") {
+      return null;
+    }
     if (!state.eyeWorker) {
       const workerCode = `
         const RIGHT_IDX = [33,133,159,145,160,144,158,153,157,154,173,246];
@@ -509,7 +515,9 @@
                   delegate: "CPU"
                 },
                 runningMode: "IMAGE",
-                numFaces: 1
+                numFaces: 1,
+                minFaceDetectionConfidence: 0.2,
+                minFacePresenceConfidence: 0.2
               });
             })();
           }
@@ -530,16 +538,18 @@
           return [
             (minX + maxX) * 0.5,
             (minY + maxY) * 0.5,
-            Math.max(0.02, w * 0.58),
-            Math.max(0.015, Math.max(h * 0.72, w * 0.34))
+            Math.max(0.022, w * 0.65),
+            Math.max(0.018, Math.max(h * 0.85, w * 0.42))
           ];
         }
         self.onmessage = async (ev) => {
-          const { jobId, buffer, width, height } = ev.data;
+          const { jobId, bitmap } = ev.data;
           try {
             const lm = await getLandmarker();
-            const imgData = new ImageData(new Uint8ClampedArray(buffer), width, height);
-            const res = lm.detect(imgData);
+            const oc = new OffscreenCanvas(bitmap.width, bitmap.height);
+            oc.getContext("2d").drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const res = lm.detect(oc);
             const lms = res?.faceLandmarks?.[0];
             if (!lms || lms.length < 400) {
               self.postMessage({ jobId, eyes: null });
@@ -547,6 +557,7 @@
             }
             self.postMessage({ jobId, eyes: [box(lms, RIGHT_IDX), box(lms, LEFT_IDX)] });
           } catch (err) {
+            try { bitmap && bitmap.close(); } catch (_) {}
             landmarkerPromise = null;
             self.postMessage({ jobId, error: String(err && err.message || err) });
           }
@@ -566,31 +577,41 @@
     return state.eyeWorker;
   }
 
-  function detectEyesInWorker(img, jobId) {
+  async function detectEyesInWorker(img, jobId) {
+    const worker = getEyeDetectionWorker();
+    if (!worker || typeof createImageBitmap !== "function") {
+      throw new Error("worker_unavailable");
+    }
+    const maxDim = 512;
+    const detScale = Math.min(1.0, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
+    const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
+    const bitmap = await createImageBitmap(img, { resizeWidth: detW, resizeHeight: detH });
+
     return new Promise((resolve, reject) => {
-      const worker = getEyeDetectionWorker();
-      if (!worker) {
-        reject(new Error("worker_unavailable"));
-        return;
-      }
-      const maxDim = 320;
-      const detScale = Math.min(1.0, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-      const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
-      const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
-      const detCanvas = document.createElement("canvas");
-      detCanvas.width = detW;
-      detCanvas.height = detH;
-      const detCtx = detCanvas.getContext("2d", { willReadFrequently: true });
-      detCtx.drawImage(img, 0, 0, detW, detH);
-      const imgData = detCtx.getImageData(0, 0, detW, detH);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        state.eyeWorkerBroken = true;
+        try { worker.terminate(); } catch (_) { }
+        state.eyeWorker = null;
+        reject(new Error("worker_timeout"));
+      }, 10000);
 
       const onMsg = (ev) => {
-        if (!ev.data || ev.data.jobId !== jobId) return;
+        if (!ev.data || ev.data.jobId !== jobId || settled) return;
+        settled = true;
+        clearTimeout(timer);
         cleanup();
         if (ev.data.error) reject(new Error(ev.data.error));
         else resolve(ev.data.eyes || null);
       };
       const onErr = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         cleanup();
         state.eyeWorkerBroken = true;
         try { worker.terminate(); } catch (_) { }
@@ -603,7 +624,7 @@
       };
       worker.addEventListener("message", onMsg);
       worker.addEventListener("error", onErr);
-      worker.postMessage({ jobId, buffer: imgData.data.buffer, width: detW, height: detH }, [imgData.data.buffer]);
+      worker.postMessage({ jobId, bitmap }, [bitmap]);
     });
   }
 
@@ -625,7 +646,7 @@
         if (state.imageJobId !== jobId || state.loadedImage !== img) return;
         const landmarker = await getFaceLandmarker();
         if (state.imageJobId !== jobId || state.loadedImage !== img) return;
-        const detScale = Math.min(1.0, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+        const detScale = Math.min(1.0, 512 / Math.max(img.naturalWidth, img.naturalHeight));
         const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
         const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
         const detCanvas = document.createElement("canvas");
