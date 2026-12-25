@@ -847,16 +847,284 @@ kbd {
 }
 
 @media (max-width: 960px) {
-  .workspace {
-    grid-template-columns: 1fr;
+  html,
+  body {
+    height: auto;
+    min-height: 100%;
     overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .terminal-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    padding: 6px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    gap: 8px;
+  }
+
+  .terminal-header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    padding: 8px 10px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+
+  .header-left {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .terminal-title {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .header-right {
+    gap: 6px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chip-btn,
+  .telemetry-badge {
+    padding: 5px 8px;
+    font-size: 10.5px;
+    min-width: auto;
+  }
+
+  .workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: visible;
+    flex: none;
+  }
+
+  /* Reorder for mobile UX: Monitor first -> Input Source -> Synth/Blink/Theme -> Stdout Log */
+  .viewport-section {
+    order: 1;
+    overflow: visible;
+    gap: 8px;
   }
 
   .left-deck {
+    display: contents;
+  }
+
+  .left-deck > .panel:first-child {
+    order: 2;
+  }
+
+  .right-deck {
+    order: 3;
     overflow: visible;
+    gap: 10px;
+  }
+
+  .left-deck > .log-panel {
+    order: 4;
+    flex: none;
+    height: 170px;
   }
 
   .monitor-bezel {
-    min-height: 360px;
+    flex: none;
+    min-height: 0;
+  }
+
+  .monitor-topbar {
+    padding: 7px 10px;
+    gap: 8px;
+    font-size: 10px;
+  }
+
+  .monitor-meta {
+    gap: 5px;
+  }
+
+  .rec-indicator {
+    flex-shrink: 0;
+  }
+
+  .canvas-stage {
+    flex: none;
+    min-height: 220px;
+    max-height: 52vh;
+    padding: 6px;
+  }
+
+  #asciiCanvas {
+    width: 100%;
+    height: auto;
+    max-height: 48vh;
+  }
+
+  .export-box {
+    margin: 0 12px;
+    padding: 16px 18px;
+  }
+
+  /* Touch-friendly 2-column action toolbar with full-width primary CTA */
+  .action-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .action-group {
+    display: contents;
+  }
+
+  .term-btn {
+    padding: 11px 8px;
+    font-size: 11px;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .term-btn.primary {
+    grid-column: 1 / -1;
+    padding: 13px 14px;
+    font-size: 12.5px;
+  }
+
+  .cli-bar {
+    padding: 9px 10px;
+  }
+
+  .cli-input {
+    font-size: 14px;
+  }
+
+  .cli-hints {
+    display: none;
+  }
+
+  /* Spacious touch-friendly panels & form controls */
+  .panel {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .panel-header {
+    font-size: 11px;
+    padding-bottom: 6px;
+  }
+
+  .drop-zone {
+    padding: 16px 12px;
+  }
+
+  .drop-icon {
+    font-size: 18px;
+  }
+
+  .drop-title {
+    font-size: 13px;
+  }
+
+  .drop-sub {
+    font-size: 11px;
+  }
+
+  .mini-btn {
+    padding: 7px 11px;
+    font-size: 11.5px;
+  }
+
+  .term-select {
+    padding: 9px 8px;
+    font-size: 13px;
+  }
+
+  .control-label {
+    font-size: 11.5px;
+    margin-bottom: 4px;
+  }
+
+  input[type="range"] {
+    height: 6px;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    width: 18px;
+    height: 22px;
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 18px;
+    height: 22px;
+  }
+
+  .term-check {
+    font-size: 12px;
+    padding: 2px 0;
+  }
+
+  .term-check input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+  }
+
+  .theme-btn {
+    padding: 10px 8px;
+    font-size: 12px;
+  }
+
+  .blink-panel-footer {
+    padding-top: 6px;
+  }
+
+  .blink-hint {
+    font-size: 11px;
+  }
+
+  .blink-panel-footer .mini-btn {
+    padding: 7px 11px;
+  }
+}
+
+@media (max-width: 560px) {
+  .window-dots,
+  .prompt-path {
+    display: none;
+  }
+
+  .terminal-title {
+    font-size: 11.5px;
+  }
+
+  .monitor-topbar {
+    font-size: 9.5px;
+    padding: 6px 8px;
+  }
+
+  .action-bar {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  #snapshotBtn {
+    grid-column: 1 / -1;
+  }
+
+  .control-row-2 {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .blink-hint {
+    font-size: 10px;
+  }
+
+  .cli-prompt {
+    font-size: 10px;
   }
 }
