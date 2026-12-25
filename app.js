@@ -170,6 +170,7 @@
     loadedImage: null,
     loadedVideo: null,
     mediaType: null,
+    imageObjectUrl: null,
     videoObjectUrl: null,
     videoOffCanvas: null,
     videoOffCtx: null,
@@ -183,7 +184,12 @@
     winH: 720,
 
     particles: [],
-    glyphAtlas: [],
+    blinkParticles: [],
+    particleGrid: null,
+    baseGridLo: 0,
+    baseGridHi: 255,
+    imageJobId: 0,
+    glyphAtlas: null,
     hasBlinkFrames: false,
     customEyes: null,
     detectingEyes: false,
@@ -239,13 +245,23 @@
     }[c]));
   }
 
-  // --- Pre-rendered 64-Level Glyph Cache with Phosphor Bloom ---
+  // --- Pre-rendered 64-Level Single-Sheet Glyph Atlas with Phosphor Bloom ---
   function buildGlyphAtlas(themeKey) {
     const pal = THEME_PALETTES[themeKey] || THEME_PALETTES.green;
     const chars = CHARSETS[state.charset] || CHARSETS.standard;
-    const atlas = new Array(NUM_LEVELS).fill(null);
     const numChars = chars.length - 1;
     const pad = state.bakeCrt ? 4 : 0;
+    const tileW = CELL_W + pad * 2;
+    const tileH = CELL_H + pad * 2;
+
+    const sheet = document.createElement("canvas");
+    sheet.width = tileW * NUM_LEVELS;
+    sheet.height = tileH;
+    const gctx = sheet.getContext("2d");
+    gctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+    gctx.textBaseline = "top";
+
+    const hasGlyph = new Uint8Array(NUM_LEVELS);
 
     for (let level = 1; level < NUM_LEVELS; level++) {
       const frac = level / (NUM_LEVELS - 1);
@@ -253,31 +269,26 @@
       const ch = chars[charIdx];
       if (!ch || ch === " ") continue;
 
-      const c = document.createElement("canvas");
-      c.width = CELL_W + pad * 2;
-      c.height = CELL_H + pad * 2;
-      const gctx = c.getContext("2d");
-
       const lumFactor = 0.24 + 0.76 * Math.pow(frac, 0.82);
       const r = Math.min(255, Math.round(pal.r * lumFactor));
       const g = Math.min(255, Math.round(pal.g * lumFactor));
       const b = Math.min(255, Math.round(pal.b * lumFactor));
 
-      gctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
-      gctx.textBaseline = "top";
-
       // Bake subtle CRT phosphor bloom onto brighter highlights (zero runtime cost!)
       if (state.bakeCrt && frac > 0.55) {
         gctx.shadowColor = pal.glow;
         gctx.shadowBlur = Math.round((frac - 0.55) * 14);
+      } else {
+        gctx.shadowColor = "transparent";
+        gctx.shadowBlur = 0;
       }
 
       gctx.fillStyle = `rgb(${r},${g},${b})`;
-      gctx.fillText(ch, pad, pad);
-      atlas[level] = { canvas: c, pad };
+      gctx.fillText(ch, level * tileW + pad, pad);
+      hasGlyph[level] = 1;
     }
 
-    state.glyphAtlas = atlas;
+    state.glyphAtlas = { sheet, tileW, tileH, pad, hasGlyph };
   }
 
   // --- Randomized Eye-Blink Scheduler (rotates pattern every 20–45s) ---
@@ -462,16 +473,36 @@
     return [cx, cy, rx, ry];
   }
 
-  async function autoDetectEyesForImage(img) {
+  async function autoDetectEyesForImage(img, jobId) {
     state.detectingEyes = true;
     updateBlinkPatternTag(true);
     log("AUTO-DETECTING EYES ON UPLOADED PHOTO...", "info");
 
+    // Wait until intro finishes so MediaPipe WASM/WebGL init never stutters the 60 FPS intro
+    while (state.elapsed < state.introDuration && state.imageJobId === jobId && state.loadedImage === img) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+
     try {
       const landmarker = await getFaceLandmarker();
-      if (state.loadedImage !== img) return; // User switched media while model loaded
+      if (state.imageJobId !== jobId || state.loadedImage !== img) return;
 
-      const result = landmarker.detect(img);
+      // Downscale to <=384px so MediaPipe detection runs in ~15ms instead of stalling on multi-MP photos
+      const maxDim = 384;
+      const detScale = Math.min(1.0, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const detW = Math.max(64, Math.round(img.naturalWidth * detScale));
+      const detH = Math.max(64, Math.round(img.naturalHeight * detScale));
+      const detCanvas = document.createElement("canvas");
+      detCanvas.width = detW;
+      detCanvas.height = detH;
+      const detCtx = detCanvas.getContext("2d");
+      detCtx.drawImage(img, 0, 0, detW, detH);
+
+      await new Promise((r) => requestAnimationFrame(r));
+      if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+
+      const result = landmarker.detect(detCanvas);
       const landmarks = result?.faceLandmarks?.[0];
       if (!landmarks || landmarks.length < 400) {
         state.detectingEyes = false;
@@ -485,8 +516,9 @@
       state.customEyes = [eyeA, eyeB];
       state.detectingEyes = false;
       log("EYES AUTO-DETECTED (2) -> SYNTHESIZING BLINK FRAMES...", "ok");
-      processImageToAscii(img, { skipAutoDetect: true, preserveElapsed: true });
+      synthesizeBlinkFramesAsync(img, state.customEyes, jobId);
     } catch (err) {
+      if (state.imageJobId !== jobId) return;
       state.detectingEyes = false;
       state.faceLandmarkerPromise = null;
       updateBlinkPatternTag(true);
@@ -664,9 +696,181 @@
     return { sharp, rgb };
   }
 
+  // --- Non-blocking Async Eye-Blink Synthesizer (patches existing particles in-place) ---
+  async function synthesizeBlinkFramesAsync(img, eyes, jobId) {
+    if (!img || !eyes || !eyes.length) return;
+    const cols = state.cols;
+    const rows = state.rows;
+    if (!cols || !rows || !state.particleGrid) return;
+
+    const workScale = Math.min(1.0, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+    const workW = Math.max(cols, Math.round(img.naturalWidth * workScale));
+    const workH = Math.max(rows, Math.round(img.naturalHeight * workScale));
+
+    const workCanvas = document.createElement("canvas");
+    workCanvas.width = workW;
+    workCanvas.height = workH;
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+    wctx.drawImage(img, 0, 0, workW, workH);
+    const baseWorkData = wctx.getImageData(0, 0, workW, workH).data;
+
+    const off = document.createElement("canvas");
+    off.width = cols;
+    off.height = rows;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = "high";
+
+    const blinkGrids = new Array(BLINK_STEPS);
+    // Process 2 blink steps per animation frame so the display stays at 60 FPS
+    for (let step = 1; step < BLINK_STEPS; step++) {
+      if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+      const closure = step / (BLINK_STEPS - 1);
+      const blinkedRgba = applyEyeBlinkToRgba(baseWorkData, workW, workH, eyes, closure);
+      wctx.putImageData(new ImageData(blinkedRgba, workW, workH), 0, 0);
+      octx.drawImage(workCanvas, 0, 0, cols, rows);
+      blinkGrids[step] = enhanceAndSharpenGrid(octx.getImageData(0, 0, cols, rows).data, cols, rows);
+
+      if (step % 2 === 0 && step < BLINK_STEPS - 1) {
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    }
+
+    if (state.imageJobId !== jobId || state.loadedImage !== img) return;
+
+    const lo = state.baseGridLo;
+    const hi = state.baseGridHi;
+    const maxLevel = NUM_LEVELS - 1;
+    const chars = CHARSETS[state.charset] || CHARSETS.standard;
+    const numChars = chars.length - 1;
+    const contrast = state.contrast;
+    const centerX = state.winW / 2;
+    const centerY = state.winH / 2;
+    const maxDist = Math.hypot(centerX, centerY) || 1;
+
+    const toLevel = (val) => {
+      let norm = (val - lo) / (hi - lo);
+      norm = Math.max(0, Math.min(1, norm));
+      norm = Math.pow(norm, 0.88);
+      norm = Math.max(0, Math.min(1, (norm - 0.5) * contrast + 0.5));
+      return Math.round(norm * maxLevel);
+    };
+
+    const particles = state.particles;
+    const particleGrid = state.particleGrid;
+
+    // Clear any previous blink data on existing particles
+    for (let i = 0; i < particles.length; i++) {
+      particles[i].blinkLevels = null;
+      particles[i].blinkChars = null;
+      particles[i].blinkRgb = null;
+      particles[i].eyeIdx = 0;
+    }
+
+    const blinkParticles = [];
+    for (let y = 0; y < rows; y++) {
+      const rowOff = y * cols;
+      for (let x = 0; x < cols; x++) {
+        const idx = rowOff + x;
+        const pIdx = particleGrid[idx];
+        const baseLevel = pIdx >= 0 ? particles[pIdx].level : 0;
+
+        let differs = false;
+        let maxAnyLevel = baseLevel;
+        const tmpLevels = new Uint8Array(BLINK_STEPS);
+        tmpLevels[0] = baseLevel;
+        for (let s = 1; s < BLINK_STEPS; s++) {
+          const bl = toLevel(blinkGrids[s].sharp[idx]);
+          tmpLevels[s] = bl;
+          if (bl > maxAnyLevel) maxAnyLevel = bl;
+          if (bl !== baseLevel) differs = true;
+        }
+        if (!differs || maxAnyLevel <= 0) continue;
+
+        const blinkChars = new Array(BLINK_STEPS);
+        const blinkRgb = new Array(BLINK_STEPS);
+        blinkChars[0] = pIdx >= 0 ? particles[pIdx].ch : " ";
+        blinkRgb[0] = pIdx >= 0 ? particles[pIdx].rgbStr : "rgb(0,0,0)";
+        for (let s = 1; s < BLINK_STEPS; s++) {
+          const cIdx = Math.round((tmpLevels[s] / maxLevel) * numChars);
+          blinkChars[s] = chars[cIdx] || " ";
+          const brgb = blinkGrids[s].rgb;
+          blinkRgb[s] = `rgb(${brgb[idx * 3]},${brgb[idx * 3 + 1]},${brgb[idx * 3 + 2]})`;
+        }
+
+        let eyeIdx = 0;
+        if (eyes.length > 1) {
+          const nx = (x + 0.5) / cols;
+          const ny = (y + 0.5) / rows;
+          let bestDist = Infinity;
+          for (let e = 0; e < eyes.length; e++) {
+            const d = Math.hypot(nx - eyes[e][0], ny - eyes[e][1]);
+            if (d < bestDist) {
+              bestDist = d;
+              eyeIdx = e;
+            }
+          }
+        }
+
+        let p;
+        if (pIdx >= 0) {
+          p = particles[pIdx];
+          p.blinkLevels = tmpLevels;
+          p.blinkChars = blinkChars;
+          p.blinkRgb = blinkRgb;
+          p.eyeIdx = eyeIdx;
+        } else {
+          const tx = x * CELL_W;
+          const ty = y * CELL_H;
+          const dx = tx - centerX;
+          const dy = ty - centerY;
+          const angle = (Math.random() * 2 - 1) * Math.PI;
+          const radius = (20 + Math.random() * 85) * RENDER_SCALE;
+          p = {
+            tx,
+            ty,
+            col: x,
+            row: y,
+            level: 0,
+            ch: " ",
+            rgbStr: "rgb(0,0,0)",
+            blinkLevels: tmpLevels,
+            blinkChars,
+            blinkRgb,
+            eyeIdx,
+            distNorm: Math.hypot(dx, dy) / maxDist,
+            angleFromCenter: Math.atan2(dy, dx),
+            sx: Math.random() * state.winW,
+            sy: Math.random() * state.winH,
+            swirlCos: Math.cos(angle) * radius,
+            swirlSin: Math.sin(angle) * radius,
+            delay: Math.random() * 0.25,
+            matrixDelay: (x / Math.max(1, cols)) * 0.18 + Math.random() * 0.28,
+            rowFrac: y / Math.max(1, rows),
+            phase: Math.random() * Math.PI * 2,
+          };
+          particleGrid[idx] = particles.length;
+          particles.push(p);
+        }
+        blinkParticles.push(p);
+      }
+    }
+
+    state.blinkParticles = blinkParticles;
+    state.hasBlinkFrames = blinkParticles.length > 0;
+    // Keep lockedFrameCache[0] (open frame) intact; clear only blink frame caches 1..N
+    if (state.lockedFrameCache.length > 1) {
+      state.lockedFrameCache.length = 1;
+    }
+    enableActions(true);
+    resetBlinkState(randRange(0.7, 1.4), false);
+    log(`EYE_BLINK READY (${blinkParticles.length} eye glyphs synthesized)`, "ok");
+  }
+
   // --- Image Processing Pipeline (Local Adaptive Contrast + Unsharp Mask + Percentile Stretch) ---
   function processImageToAscii(img, opts = {}) {
     const { skipAutoDetect = false, preserveElapsed = false } = opts;
+    const jobId = ++state.imageJobId;
     const prevElapsed = state.elapsed;
     const aspect = img.naturalHeight / img.naturalWidth;
     let cols = state.targetCols;
@@ -709,34 +913,12 @@
     const lo = sorted[Math.floor(total * 0.02)];
     let hi = sorted[Math.floor(total * 0.98)];
     if (hi - lo < 1e-4) hi = lo + 1.0;
-
-    // Precompute eye-blink frames if preset matches filename or custom/auto-detected eyes exist
-    const fileKey = (state.imageName || "").split(/[\\/]/).pop().toLowerCase();
-    const eyes = state.customEyes || BLINK_PRESETS[fileKey] || null;
-    const blinkGrids = [];
-    if (eyes) {
-      const workScale = Math.min(1.0, 960 / Math.max(img.naturalWidth, img.naturalHeight));
-      const workW = Math.max(cols, Math.round(img.naturalWidth * workScale));
-      const workH = Math.max(rows, Math.round(img.naturalHeight * workScale));
-
-      const workCanvas = document.createElement("canvas");
-      workCanvas.width = workW;
-      workCanvas.height = workH;
-      const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-      wctx.drawImage(img, 0, 0, workW, workH);
-      const baseWorkData = wctx.getImageData(0, 0, workW, workH).data;
-
-      blinkGrids.push(baseGrid);
-      for (let step = 1; step < BLINK_STEPS; step++) {
-        const closure = step / (BLINK_STEPS - 1);
-        const blinkedRgba = applyEyeBlinkToRgba(baseWorkData, workW, workH, eyes, closure);
-        wctx.putImageData(new ImageData(blinkedRgba, workW, workH), 0, 0);
-        octx.drawImage(workCanvas, 0, 0, cols, rows);
-        blinkGrids.push(enhanceAndSharpenGrid(octx.getImageData(0, 0, cols, rows).data, cols, rows));
-      }
-    }
+    state.baseGridLo = lo;
+    state.baseGridHi = hi;
 
     const particles = [];
+    const particleGrid = new Int32Array(total);
+    particleGrid.fill(-1);
     const maxLevel = NUM_LEVELS - 1;
     const chars = CHARSETS[state.charset] || CHARSETS.standard;
     const numChars = chars.length - 1;
@@ -756,53 +938,11 @@
       for (let x = 0; x < cols; x++) {
         const idx = y * cols + x;
         const level = toLevel(sharp[idx]);
-
-        let blinkLevels = null;
-        let blinkChars = null;
-        let blinkRgb = null;
-        let eyeIdx = 0;
-        let maxAnyLevel = level;
-
-        if (blinkGrids.length > 1) {
-          let differs = false;
-          const tmpLevels = new Uint8Array(BLINK_STEPS);
-          tmpLevels[0] = level;
-          for (let s = 1; s < BLINK_STEPS; s++) {
-            const bl = toLevel(blinkGrids[s].sharp[idx]);
-            tmpLevels[s] = bl;
-            if (bl > maxAnyLevel) maxAnyLevel = bl;
-            if (bl !== level) differs = true;
-          }
-          if (differs) {
-            blinkLevels = tmpLevels;
-            blinkChars = new Array(BLINK_STEPS);
-            blinkRgb = new Array(BLINK_STEPS);
-            for (let s = 0; s < BLINK_STEPS; s++) {
-              const cIdx = Math.round((tmpLevels[s] / maxLevel) * numChars);
-              blinkChars[s] = chars[cIdx] || " ";
-              const brgb = blinkGrids[s].rgb;
-              blinkRgb[s] = `rgb(${brgb[idx * 3]},${brgb[idx * 3 + 1]},${brgb[idx * 3 + 2]})`;
-            }
-            if (eyes && eyes.length > 1) {
-              const nx = (x + 0.5) / cols;
-              const ny = (y + 0.5) / rows;
-              let bestDist = Infinity;
-              for (let e = 0; e < eyes.length; e++) {
-                const d = Math.hypot(nx - eyes[e][0], ny - eyes[e][1]);
-                if (d < bestDist) {
-                  bestDist = d;
-                  eyeIdx = e;
-                }
-              }
-            }
-          }
-        }
-
-        if (maxAnyLevel <= 0) continue;
+        if (level <= 0) continue;
 
         const charIdx = Math.round((level / maxLevel) * numChars);
         const ch = chars[charIdx] || " ";
-        if (!blinkLevels && ch === " ") continue;
+        if (ch === " ") continue;
 
         const tx = x * CELL_W;
         const ty = y * CELL_H;
@@ -815,6 +955,7 @@
         const distNorm = Math.hypot(dx, dy) / maxDist;
         const angleFromCenter = Math.atan2(dy, dx);
 
+        particleGrid[idx] = particles.length;
         particles.push({
           tx,
           ty,
@@ -823,10 +964,10 @@
           level,
           ch,
           rgbStr: `rgb(${r},${g},${b})`,
-          blinkLevels,
-          blinkChars,
-          blinkRgb,
-          eyeIdx,
+          blinkLevels: null,
+          blinkChars: null,
+          blinkRgb: null,
+          eyeIdx: 0,
           distNorm,
           angleFromCenter,
           sx: 0,
@@ -842,7 +983,9 @@
     }
 
     state.particles = particles;
-    state.hasBlinkFrames = blinkGrids.length > 1;
+    state.blinkParticles = [];
+    state.particleGrid = particleGrid;
+    state.hasBlinkFrames = false;
     invalidateFrameCache();
     randomizeParticles();
     state.elapsed = preserveElapsed ? prevElapsed : 0;
@@ -851,13 +994,17 @@
     updateMetaUI();
     enableActions(true);
     log(
-      `DECODED ${img.naturalWidth}x${img.naturalHeight} -> ${cols}x${rows} (${particles.length.toLocaleString()} glyphs @ ${state.winW}x${state.winH}${state.hasBlinkFrames ? " + EYE_BLINK" : ""})`,
+      `DECODED ${img.naturalWidth}x${img.naturalHeight} -> ${cols}x${rows} (${particles.length.toLocaleString()} glyphs @ ${state.winW}x${state.winH})`,
       "ok"
     );
-    resetBlinkState(randRange(0.7, 1.4), false);
+    resetBlinkState(randRange(0.7, 1.4), true);
 
-    if (!eyes && !skipAutoDetect && state.enableBlink) {
-      autoDetectEyesForImage(img);
+    const fileKey = (state.imageName || "").split(/[\\/]/).pop().toLowerCase();
+    const eyes = state.customEyes || BLINK_PRESETS[fileKey] || null;
+    if (eyes) {
+      synthesizeBlinkFramesAsync(img, eyes, jobId);
+    } else if (!skipAutoDetect && state.enableBlink) {
+      autoDetectEyesForImage(img, jobId);
     }
   }
 
@@ -1031,11 +1178,12 @@
           if (!ch || ch === " ") continue;
           ctx.fillStyle = `rgb(${rgb[idx * 3]},${rgb[idx * 3 + 1]},${rgb[idx * 3 + 2]})`;
           ctx.fillText(ch, tx, ty);
-        } else {
-          const entry = glyphAtlas[level];
-          if (entry) {
-            ctx.drawImage(entry.canvas, tx - entry.pad, ty - entry.pad);
-          }
+        } else if (glyphAtlas && glyphAtlas.hasGlyph[level]) {
+          ctx.drawImage(
+            glyphAtlas.sheet,
+            level * glyphAtlas.tileW, 0, glyphAtlas.tileW, glyphAtlas.tileH,
+            tx - glyphAtlas.pad, ty - glyphAtlas.pad, glyphAtlas.tileW, glyphAtlas.tileH
+          );
         }
       }
     }
@@ -1179,15 +1327,22 @@
     // Subtle traveling phosphor sweep band during hold phase
     const sweepY = ((postTime * 0.35) % 1.4 - 0.2) * winH;
 
+    const atlasSheet = glyphAtlas ? glyphAtlas.sheet : null;
+    const atlasTileW = glyphAtlas ? glyphAtlas.tileW : 0;
+    const atlasTileH = glyphAtlas ? glyphAtlas.tileH : 0;
+    const atlasPad = glyphAtlas ? glyphAtlas.pad : 0;
+    const atlasHasGlyph = glyphAtlas ? glyphAtlas.hasGlyph : null;
+
     // Fast cached path for locked still images (preserves shimmer + CRT sweep + glitch identically)
     if (!inIntro && state.mediaType === "image" && !glitchActive) {
       const bIdx = state.enableBlink && state.hasBlinkFrames ? (state.blinkIdxPerEye[0] || 0) : 0;
-      let cached = state.lockedFrameCache[bIdx];
-      if (!cached) {
-        cached = document.createElement("canvas");
-        cached.width = winW;
-        cached.height = winH;
-        const cctx = cached.getContext("2d", { alpha: false });
+
+      // Ensure base open frame (0) is cached first
+      if (!state.lockedFrameCache[0]) {
+        const baseCanvas = document.createElement("canvas");
+        baseCanvas.width = winW;
+        baseCanvas.height = winH;
+        const cctx = baseCanvas.getContext("2d", { alpha: false });
         cctx.fillStyle = pal.bg;
         cctx.fillRect(0, 0, winW, winH);
         if (useRgb) {
@@ -1196,26 +1351,61 @@
         }
         for (let i = 0; i < particles.length; i++) {
           const p = particles[i];
-          const level = p.blinkLevels && bIdx > 0 ? p.blinkLevels[bIdx] : p.level;
-          const ch = p.blinkChars && bIdx > 0 ? p.blinkChars[bIdx] : p.ch;
+          if (p.level <= 0 || p.ch === " ") continue;
+          if (useRgb) {
+            cctx.fillStyle = p.rgbStr;
+            cctx.fillText(p.ch, p.tx | 0, p.ty | 0);
+          } else if (atlasHasGlyph && atlasHasGlyph[p.level]) {
+            cctx.drawImage(
+              atlasSheet,
+              p.level * atlasTileW, 0, atlasTileW, atlasTileH,
+              (p.tx | 0) - atlasPad, (p.ty | 0) - atlasPad, atlasTileW, atlasTileH
+            );
+          }
+        }
+        state.lockedFrameCache[0] = baseCanvas;
+      }
+
+      // Build blink frame cache incrementally from frame 0 (only redraws ~300 eye glyphs!)
+      let cached = state.lockedFrameCache[bIdx];
+      if (!cached && bIdx > 0) {
+        cached = document.createElement("canvas");
+        cached.width = winW;
+        cached.height = winH;
+        const cctx = cached.getContext("2d", { alpha: false });
+        cctx.drawImage(state.lockedFrameCache[0], 0, 0);
+        if (useRgb) {
+          cctx.font = `700 ${FONT_SIZE}px "JetBrains Mono", Consolas, monospace`;
+          cctx.textBaseline = "top";
+        }
+        const bList = state.blinkParticles;
+        for (let i = 0; i < bList.length; i++) {
+          const p = bList[i];
+          const ix = p.tx | 0;
+          const iy = p.ty | 0;
+          cctx.fillStyle = pal.bg;
+          cctx.fillRect(ix, iy, CELL_W, CELL_H);
+          const level = p.blinkLevels[bIdx];
+          const ch = p.blinkChars[bIdx];
           if (level <= 0 || ch === " ") continue;
           if (useRgb) {
-            cctx.fillStyle = p.blinkRgb && bIdx > 0 ? p.blinkRgb[bIdx] : p.rgbStr;
-            cctx.fillText(ch, p.tx | 0, p.ty | 0);
-          } else {
-            const entry = glyphAtlas[level];
-            if (entry) {
-              cctx.drawImage(entry.canvas, (p.tx | 0) - entry.pad, (p.ty | 0) - entry.pad);
-            }
+            cctx.fillStyle = p.blinkRgb[bIdx];
+            cctx.fillText(ch, ix, iy);
+          } else if (atlasHasGlyph && atlasHasGlyph[level]) {
+            cctx.drawImage(
+              atlasSheet,
+              level * atlasTileW, 0, atlasTileW, atlasTileH,
+              ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
+            );
           }
         }
         state.lockedFrameCache[bIdx] = cached;
       }
 
-      ctx.drawImage(cached, 0, 0);
+      ctx.drawImage(cached || state.lockedFrameCache[0], 0, 0);
 
       // Draw only the small subset of shimmering / sweep-highlighted glyphs in phosphor mode
-      if (!useRgb) {
+      if (!useRgb && atlasHasGlyph) {
         const sweepBand = 38 * RENDER_SCALE;
         const invSweepBand = 1 / sweepBand;
         ctx.fillStyle = pal.bg;
@@ -1231,14 +1421,15 @@
           if (Math.sin(postTime * 2.6 + p.phase) > 0.92) {
             level = Math.min(NUM_LEVELS - 1, level + 4);
           }
-          if (level !== baseLevel) {
-            const entry = glyphAtlas[level];
-            if (entry) {
-              const ix = p.tx | 0;
-              const iy = p.ty | 0;
-              ctx.fillRect(ix, iy, CELL_W, CELL_H);
-              ctx.drawImage(entry.canvas, ix - entry.pad, iy - entry.pad);
-            }
+          if (level !== baseLevel && atlasHasGlyph[level]) {
+            const ix = p.tx | 0;
+            const iy = p.ty | 0;
+            ctx.fillRect(ix, iy, CELL_W, CELL_H);
+            ctx.drawImage(
+              atlasSheet,
+              level * atlasTileW, 0, atlasTileW, atlasTileH,
+              ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
+            );
           }
         }
       }
@@ -1325,11 +1516,12 @@
       if (useRgb) {
         ctx.fillStyle = rgbStr;
         ctx.fillText(ch, ix, iy);
-      } else {
-        const entry = glyphAtlas[level];
-        if (entry) {
-          ctx.drawImage(entry.canvas, ix - entry.pad, iy - entry.pad);
-        }
+      } else if (atlasHasGlyph && atlasHasGlyph[level]) {
+        ctx.drawImage(
+          atlasSheet,
+          level * atlasTileW, 0, atlasTileW, atlasTileH,
+          ix - atlasPad, iy - atlasPad, atlasTileW, atlasTileH
+        );
       }
     }
 
@@ -1634,11 +1826,20 @@
     state.videoPlaying = false;
   }
 
-  function loadImageFromSrc(src, filename) {
+  function clearLoadedImageUrl() {
+    if (state.imageObjectUrl) {
+      URL.revokeObjectURL(state.imageObjectUrl);
+      state.imageObjectUrl = null;
+    }
+  }
+
+  function loadImageFromSrc(src, filename, objectUrl = null) {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
       clearLoadedVideo();
+      clearLoadedImageUrl();
+      state.imageObjectUrl = objectUrl;
       exitEyePickingMode();
       state.customEyes = null;
       state.detectingEyes = false;
@@ -1650,6 +1851,7 @@
       processImageToAscii(img);
     };
     img.onerror = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
       log(`ERROR: Could not load "${filename}". Upload a local image or video instead.`, "err");
     };
     img.src = src;
@@ -1657,6 +1859,7 @@
 
   function loadVideoFromFile(file) {
     clearLoadedVideo();
+    clearLoadedImageUrl();
     exitEyePickingMode();
     state.customEyes = null;
     state.detectingEyes = false;
@@ -1692,9 +1895,8 @@
     if (!file) return;
     if (file.type.startsWith("image/")) {
       log(`LOADING IMAGE: ${file.name} (${(file.size / 1024).toFixed(1)} KB)...`, "info");
-      const reader = new FileReader();
-      reader.onload = (e) => loadImageFromSrc(e.target.result, file.name);
-      reader.readAsDataURL(file);
+      const url = URL.createObjectURL(file);
+      loadImageFromSrc(url, file.name, url);
     } else if (file.type.startsWith("video/")) {
       const sizeStr = file.size > 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
@@ -2051,7 +2253,7 @@
       eyeBlinkCheck.checked = true;
       exitEyePickingMode();
       log("CUSTOM EYES SET (2) -> SYNTHESIZING BLINK FRAMES...", "ok");
-      processImageToAscii(state.loadedImage, { skipAutoDetect: true, preserveElapsed: true });
+      synthesizeBlinkFramesAsync(state.loadedImage, state.customEyes, state.imageJobId);
     }
   });
 
