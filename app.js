@@ -1977,6 +1977,8 @@
   log("ASCII_SYNTH KERNEL v3.0 [HiDPI 60FPS] INITIALIZED.", "ok");
   log("PIPELINE: ADAPTIVE CONTRAST + PHOSPHOR BLOOM + 5 FX MODES.", "info");
   log("TIP: Type 'help' in the bottom CLI or drop any image.", "ok");
+  log("AUTO-LOADING SAMPLE: eyes_closeup.jpg...", "info");
+  loadImageFromSrc("./eyes_closeup.jpg", "eyes_closeup.jpg");
 
   requestAnimationFrame(tick);
 })();
